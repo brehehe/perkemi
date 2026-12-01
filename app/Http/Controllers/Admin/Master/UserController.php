@@ -28,15 +28,16 @@ class UserController extends Controller
 
         $query = User::query()
             ->with(['roles:id,name', 'contingent:id,user_id,name,city'])
-            ->latest();
+            ->latest()
+            ->orderByDesc('id');
 
         if ($search) {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('email', 'ilike', "%{$search}%")
-                    ->orWhere('phone', 'ilike', "%{$search}%")
+                $q->whereLike('name', "%{$search}%")
+                    ->orWhereLike('email', "%{$search}%")
+                    ->orWhereLike('phone', "%{$search}%")
                     ->orWhereHas('contingent', function ($cq) use ($search) {
-                        $cq->where('name', 'ilike', "%{$search}%");
+                        $cq->whereLike('name', "%{$search}%");
                     });
             });
         }
@@ -66,9 +67,9 @@ class UserController extends Controller
             ];
         });
 
-        $rolesList = Role::select(['id', 'name'])->orderBy('name')->get();
+        $rolesList = fn () => Role::select(['id', 'name'])->orderBy('name')->get();
 
-        $stats = [
+        $stats = fn (): array => [
             'total_users' => User::count(),
             'admin_users' => User::whereHas('roles', fn ($q) => $q->whereIn('name', ['Super Admin', 'Admin']))->count(),
             'contingent_users' => User::whereHas('roles', fn ($q) => $q->whereIn('name', ['kontingen', 'Contingent']))->count(),

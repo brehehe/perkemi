@@ -124,7 +124,7 @@ test('admin can swap two referees across courts and resets court check-in', func
     expect(RefereeCourtAssignmentHistory::where('referee_id', $referee1->id)->count())->toBeGreaterThan(0);
 });
 
-test('swap is rejected if III DAN is placed as Wasit Utama (chief)', function () {
+test('swap allows III DAN to be placed as Wasit Utama (chief) freely', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
 
@@ -196,7 +196,9 @@ test('swap is rejected if III DAN is placed as Wasit Utama (chief)', function ()
         'target_role' => 'chief',
     ]);
 
-    $response->assertSessionHasErrors('swap');
+    $response->assertSessionHasNoErrors();
+    expect(EventCourtAssignment::where('staff_id', $junior->id)->value('role'))->toBe('chief');
+    expect(EventCourtAssignment::where('staff_id', $chief->id)->value('role'))->toBe('reserve');
 });
 
 test('admin can move active panel referee to reserve pool', function () {
@@ -256,7 +258,7 @@ test('admin can move active panel referee to reserve pool', function () {
     expect($assign->role)->toBe('reserve');
 });
 
-test('swap is rejected if more than 2 referees from the same region are on tatami', function () {
+test('swap allows more than 2 referees from the same region on tatami freely', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
 
@@ -334,7 +336,8 @@ test('swap is rejected if more than 2 referees from the same region are on tatam
         'target_role' => 'regional_2',
     ]);
 
-    $response->assertSessionHasErrors('swap');
+    $response->assertSessionHasNoErrors();
+    expect(EventCourtAssignment::where('staff_id', $refSurabaya3->id)->value('role'))->toBe('regional_2');
 });
 
 test('admin can reset attendance for a referee', function () {

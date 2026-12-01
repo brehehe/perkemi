@@ -51,15 +51,25 @@ class DashboardController extends Controller
         }
 
         return Inertia::render('Admin/Dashboard', [
-            'stats' => $metrics->getStats($event),
-            'monthlyAthletes' => $metrics->getMonthlyAthletes($event),
-            'statusBreakdown' => $metrics->getRegistrationStatusBreakdown($event),
-            'latestContingents' => $metrics->getLatestContingents($event),
-            'latestRegistrations' => $metrics->getLatestRegistrations($search, $event),
-            'medalStats' => $metrics->getMedalStats($event),
-            'medalDistribution' => $metrics->getMedalDistribution($event),
-            'todaySchedules' => $metrics->getTodaySchedules($event),
-            'latestActivities' => $metrics->getLatestActivities($event),
+            'dashboardSummary' => Inertia::defer(function () use ($metrics, $event, $events): array {
+                $stats = $metrics->getStats($event);
+
+                return [
+                    'stats' => $stats,
+                    'statusBreakdown' => $metrics->getRegistrationStatusBreakdown($event),
+                    'medalStats' => $metrics->getMedalStats($event),
+                    'operations' => $metrics->getOperationalSummary($event, $events, $stats),
+                ];
+            }, 'dashboard-summary', rescue: true),
+            'dashboardDetail' => Inertia::optional(fn (): array => [
+                'latestContingents' => $metrics->getLatestContingents($event),
+                'medalDistribution' => $metrics->getMedalDistribution($event),
+                'todaySchedules' => $metrics->getTodaySchedules($event),
+                'latestActivities' => $metrics->getLatestActivities($event),
+            ]),
+            'latestRegistrations' => Inertia::optional(
+                fn () => $metrics->getLatestRegistrations($search, $event),
+            ),
             'filters' => [
                 'search' => $search,
             ],
@@ -88,15 +98,11 @@ class DashboardController extends Controller
                 'event' => '.dashboard.summary.updated',
             ] : null,
             'auth' => [
-                'user' => $request->user() ? [
-                    'id' => $request->user()->id,
-                    'name' => $request->user()->name,
-                    'email' => $request->user()->email,
-                    'roles' => $request->user()->roles->pluck('name')->toArray(),
-                ] : [
-                    'name' => 'Administrator Perkemi',
-                    'email' => 'admin@smart-perkemi.id',
-                    'roles' => ['Super Admin'],
+                'user' => [
+                    'id' => $user->id,
+                    'name' => $user->name,
+                    'email' => $user->email,
+                    'roles' => $user->roles->pluck('name')->toArray(),
                 ],
             ],
         ]);

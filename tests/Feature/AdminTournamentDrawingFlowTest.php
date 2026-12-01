@@ -161,18 +161,16 @@ test('generate all creates event scoped randori bracket embu pool and schedule w
         ->and($invalid->tournamentDrawing()->value('skip_reason'))->toContain('Minimal 3')
         ->and(TournamentMatch::where('event_match_category_id', $randori->id)->count())->toBe(7)
         ->and(TournamentMatch::where('event_match_category_id', $embu->id)->count())->toBe(6)
-        ->and(TournamentMatch::where('event_match_category_id', $randori->id)->pluck('event_court_id')->filter()->unique()->count())->toBe(1)
-        ->and(TournamentMatch::where('event_match_category_id', $embu->id)->pluck('event_court_id')->filter()->unique()->count())->toBe(1)
         ->and(TournamentMatch::where('event_id', $event->id)->where('is_bye', false)->whereNull('scheduled_start_at')->count())->toBe(0)
         ->and(TournamentMatch::where('event_id', $event->id)->where('is_bye', true)->whereNotNull('scheduled_start_at')->count())->toBe(0);
 
-    $lastEmbuEnd = TournamentMatch::query()
-        ->where('event_match_category_id', $embu->id)
-        ->max('scheduled_end_at');
-    $firstRandoriStart = TournamentMatch::query()
-        ->where('event_match_category_id', $randori->id)
-        ->min('scheduled_start_at');
-    expect($lastEmbuEnd)->toBeLessThanOrEqual($firstRandoriStart);
+    $scheduledMatches = $event->tournamentMatches()->whereNotNull('scheduled_start_at')->get();
+    $lastPreliminaryEnd = $scheduledMatches->where('phase', '!=', 'final')->max('scheduled_end_at');
+    $firstFinalStart = $scheduledMatches->where('phase', 'final')->min('scheduled_start_at');
+    expect($firstFinalStart->greaterThanOrEqualTo($lastPreliminaryEnd->copy()->addMinutes($event->minimum_rest_minutes)))->toBeTrue();
+    expect($scheduledMatches->groupBy(['event_match_category_id', 'phase'])
+        ->every(fn ($phases) => $phases->every(fn ($phaseMatches) => $phaseMatches->pluck('event_court_id')->unique()->count() === 1)))
+        ->toBeTrue();
 
     $sharedAthlete = $embuAthletes->firstOrFail();
     $sharedAthleteMatches = TournamentMatch::query()
@@ -182,15 +180,17 @@ test('generate all creates event scoped randori bracket embu pool and schedule w
         ->filter(fn (TournamentMatch $match): bool => in_array($sharedAthlete->id, $match->metadata['athlete_ids'] ?? [], true))
         ->sortBy('scheduled_start_at')
         ->values();
-    $lastSharedEmbuMatch = $sharedAthleteMatches
+    $lastSharedEmbuPreliminary = $sharedAthleteMatches
         ->where('event_match_category_id', $embu->id)
+        ->where('phase', 'preliminary')
         ->last();
-    $firstSharedRandoriMatch = $sharedAthleteMatches
+    $firstSharedRandoriPreliminary = $sharedAthleteMatches
         ->where('event_match_category_id', $randori->id)
+        ->where('phase', 'preliminary')
         ->first();
 
-    expect($firstSharedRandoriMatch->scheduled_start_at->greaterThanOrEqualTo(
-        $lastSharedEmbuMatch->scheduled_end_at->addMinutes(15),
+    expect($firstSharedRandoriPreliminary->scheduled_start_at->greaterThanOrEqualTo(
+        $lastSharedEmbuPreliminary->scheduled_end_at->copy()->addMinutes(15),
     ))->toBeTrue();
 
     $randoriFinal = TournamentMatch::query()
@@ -285,6 +285,39 @@ test('generate all creates event scoped randori bracket embu pool and schedule w
         ->and($resetMatch->metadata)->not->toHaveKeys(['rank', 'total_score'])
         ->and($resetMatch->scheduled_start_at->equalTo($scheduledStart))->toBeTrue();
 });
+
+test('drawing changes keep a locked event bracket and its settings intact', function (string $status) {
+    $user = User::factory()->create();
+    $event = createDrawingEvent($user);
+    $category = createDrawingCategory($event, 'Randori Uji Kunci', 'randori', 1);
+    $otherCategory = createDrawingCategory($event, 'Embu Uji Kunci', 'embu', 2);
+    $drawing = TournamentDrawing::create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'status' => $status,
+        'bracket_type' => 'single_elimination',
+        'participant_count' => 4,
+        'contingent_count' => 4,
+    ]);
+
+    $this->actingAs($user);
+    $this->post(route('admin.pertandingan.drawing.generate'), [
+        'event_id' => $event->id,
+        'match_duration_minutes' => 15,
+    ])->assertSessionHasErrors('drawing');
+    $this->post(route('admin.pertandingan.drawing.category.generate', $otherCategory), [
+        'event_id' => $event->id,
+    ])->assertSessionHasErrors('drawing');
+    $this->put(route('admin.pertandingan.drawing.category.format', $category), [
+        'event_id' => $event->id,
+        'bracket_type' => 'double_elimination',
+    ])->assertSessionHasErrors('drawing');
+
+    expect($event->fresh()->match_duration_minutes)->toBe(10)
+        ->and($category->fresh()->preferred_bracket_type)->toBeNull()
+        ->and($drawing->fresh()->status)->toBe($status)
+        ->and($event->tournamentDrawings()->count())->toBe(1);
+})->with(['published', 'in_progress', 'completed']);
 
 test('reset draft deletes event scores and referee signatures without affecting another event', function () {
     $user = User::factory()->create();
@@ -434,7 +467,7 @@ test('randori with four participants uses double elimination on one court', func
         ->and($category->tournamentDrawing()->firstOrFail()->matches()->pluck('event_court_id')->filter()->unique()->count())->toBe(1);
 });
 
-test('scheduler completes each embu category before another category uses the same court', function () {
+test('scheduler preserves Embu sequence while completing all preliminary rounds before the finals', function () {
     $user = User::factory()->create();
     $event = createDrawingEvent($user, 'Kejurda Embu Berurutan 2026');
     $event->update([
@@ -492,23 +525,19 @@ test('scheduler completes each embu category before another category uses the sa
 
     expect($scheduledMatches)->toHaveCount(8);
 
+    $lastPreliminaryEnd = $scheduledMatches->where('phase', 'preliminary')->max('scheduled_end_at');
+    $firstFinalStart = $scheduledMatches->where('phase', 'final')->min('scheduled_start_at');
+
+    expect($firstFinalStart->greaterThanOrEqualTo($lastPreliminaryEnd->copy()->addMinutes($event->minimum_rest_minutes)))
+        ->toBeTrue();
+
     foreach ($categories as $category) {
         $categoryMatches = $scheduledMatches
             ->where('event_match_category_id', $category->id)
-            ->sortBy('scheduled_start_at')
-            ->values();
-        $firstMatch = $categoryMatches->firstOrFail();
-        $lastMatch = $categoryMatches->last();
-        $interleavedMatches = $scheduledMatches
-            ->where('event_court_id', $firstMatch->event_court_id)
-            ->where('event_match_category_id', '!=', $category->id)
-            ->filter(fn (TournamentMatch $match): bool => $match->scheduled_start_at->greaterThan($firstMatch->scheduled_start_at)
-                && $match->scheduled_start_at->lessThan($lastMatch->scheduled_end_at));
+            ->sortBy('scheduled_start_at');
 
-        expect($categoryMatches)->toHaveCount(2)
-            ->and($categoryMatches->pluck('match_sequence')->all())->toBe([1, 2])
-            ->and($categoryMatches->pluck('event_court_id')->unique())->toHaveCount(1)
-            ->and($interleavedMatches)->toBeEmpty();
+        expect($categoryMatches->pluck('match_sequence')->all())->toBe([1, 2])
+            ->and($categoryMatches->pluck('phase')->all())->toBe(['preliminary', 'final']);
     }
 });
 

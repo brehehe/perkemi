@@ -18,7 +18,7 @@ class EmbuParticipantDetails
      *     techniques: list<array{id: string, name: string, order: int}>
      * }
      */
-    public function forMatch(Event $event, TournamentMatch $match): array
+    public function forMatch(Event $event, TournamentMatch $match, bool $includeTechniques = true): array
     {
         $emptyDetails = [
             'kind' => 'Tim Embu',
@@ -54,7 +54,7 @@ class EmbuParticipantDetails
         $contingentId = $participantEntry?->athlete?->contingent_id ?? data_get($metadata, 'contingent_id');
         $metadataAthleteIds = collect(data_get($metadata, 'athlete_ids', []))->filter()->values();
 
-        $athletes = AthleteMatchCategoryEntry::query()
+        $athletes = $metadataAthleteIds->isEmpty() && ! $contingentId ? collect() : AthleteMatchCategoryEntry::query()
             ->whereBelongsTo($event)
             ->where('event_match_category_id', $sourceCategoryId)
             ->where('team_number', $teamNumber)
@@ -83,7 +83,7 @@ class EmbuParticipantDetails
                 ->values();
         }
 
-        $techniques = $contingentId
+        $techniques = $includeTechniques && $contingentId
             ? EmbuTeamTechnique::query()
                 ->where('event_id', $event->id)
                 ->where('contingent_id', $contingentId)

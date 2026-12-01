@@ -22,11 +22,12 @@ class ClerkController extends Controller
         $likeOperator = config('database.default') === 'pgsql' ? 'ilike' : 'like';
 
         $clerks = Clerk::query()
-            ->when($search, fn ($query) => $query->where(fn ($query) => $query
+            ->when($search !== '', fn ($query) => $query->where(fn ($query) => $query
                 ->where('name', $likeOperator, "%{$search}%")
                 ->orWhere('employee_number', $likeOperator, "%{$search}%")
                 ->orWhere('region', $likeOperator, "%{$search}%")))
             ->orderBy('name')
+            ->orderBy('id')
             ->paginate(15)
             ->withQueryString();
 

@@ -10,6 +10,8 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Inertia\Inertia;
 
 class TournamentDrawingViewService
 {
@@ -23,10 +25,57 @@ class TournamentDrawingViewService
      */
     public function buildViewData(Request $request, ?Event $activeEvent, Collection $accessibleEvents, bool $canManageDrawing): array
     {
-        $prechecks = $activeEvent instanceof Event ? $this->generator->precheck($activeEvent) : collect();
+        $requestedCategoryId = $request->string('category')->toString();
+        $selectedCategoryId = null;
+
+        if ($activeEvent instanceof Event) {
+            $categoryQuery = $activeEvent->matchCategories()
+                ->whereNull('merged_into_id')
+                ->where('is_active', true);
+
+            $selectedCategoryId = $requestedCategoryId !== ''
+                ? (clone $categoryQuery)->whereKey($requestedCategoryId)->value('id')
+                : null;
+
+            $selectedCategoryId ??= $categoryQuery->orderBy('order')->orderBy('id')->value('id');
+        }
+
+        return [
+            'activeEvent' => $activeEvent?->only(['id', 'name', 'venue', 'city', 'start_date', 'end_date', 'status', 'is_active', 'slug']),
+            'events' => $accessibleEvents,
+            'selectedCategory' => $selectedCategoryId,
+            'drawingBoard' => $activeEvent instanceof Event
+                ? Inertia::defer(
+                    fn (): array => $this->buildDrawingBoardData($activeEvent, $selectedCategoryId),
+                    'drawing-board',
+                    rescue: true,
+                )
+                : null,
+            'canManageDrawing' => $canManageDrawing,
+        ];
+    }
+
+    /**
+     * Build the deferred operational dataset after the page shell is visible.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildDrawingBoardData(Event $activeEvent, ?string $selectedCategoryId): array
+    {
+        $prechecks = $activeEvent instanceof Event ? $this->generator->precheck($activeEvent, includeParticipants: false) : collect();
         $drawings = $activeEvent instanceof Event
             ? $activeEvent->tournamentDrawings()->get()->keyBy('event_match_category_id')
             : collect();
+
+        $selectedCategoryId ??= $prechecks->first()['id'] ?? null;
+
+        $selectedCategory = $activeEvent instanceof Event && $selectedCategoryId
+            ? $activeEvent->matchCategories()->where('is_active', true)->find($selectedCategoryId)
+            : null;
+
+        if ($selectedCategory && $selectedCategory->type === 'randori') {
+            $this->generator->syncCategoryByes($selectedCategory);
+        }
 
         $matchStats = $activeEvent instanceof Event
             ? $activeEvent->tournamentMatches()
@@ -44,16 +93,19 @@ class TournamentDrawingViewService
             : collect();
 
         $categoryCourts = $activeEvent instanceof Event
-            ? $activeEvent->tournamentMatches()
-                ->whereNotNull('scheduled_start_at')
-                ->whereNotNull('event_court_id')
-                ->with('court:id,name')
-                ->get(['id', 'event_match_category_id', 'event_court_id'])
+            ? DB::table('tournament_matches as tm')
+                ->join('event_courts as c', 'c.id', '=', 'tm.event_court_id')
+                ->where('tm.event_id', $activeEvent->id)
+                ->whereNotNull('tm.scheduled_start_at')
+                ->whereNotNull('tm.event_court_id')
+                ->selectRaw('tm.event_match_category_id, c.name as court_name')
+                ->groupBy('tm.event_match_category_id', 'c.name')
+                ->get()
                 ->groupBy('event_match_category_id')
-                ->map(fn ($matches) => $matches->pluck('court.name')->unique()->filter()->implode(', '))
+                ->map(fn ($rows) => $rows->pluck('court_name')->implode(', '))
             : collect();
 
-        $categories = $prechecks->map(function (array $check) use ($drawings, $matchStats, $categoryCourts): array {
+        $categories = $prechecks->map(function (array $check) use ($drawings, $matchStats, $categoryCourts, $selectedCategoryId): array {
             $drawing = $drawings->get($check['id']);
             $stats = $matchStats->get($check['id']);
             $totalNodes = (int) ($stats->total_nodes ?? 0);
@@ -62,42 +114,61 @@ class TournamentDrawingViewService
             $scheduledMatches = (int) ($stats->scheduled ?? 0);
             $unscheduledMatches = (int) ($stats->unscheduled ?? 0);
             $isGenerated = $drawing !== null && in_array($drawing->status, ['generated', 'published', 'in_progress', 'completed']);
-            $percent = $totalNonBye > 0 ? (int) round(($scheduledMatches / $totalNonBye) * 100) : 0;
-            $earliestStart = ! empty($stats->earliest_start) ? Carbon::parse($stats->earliest_start) : null;
-            $latestStart = ! empty($stats->latest_start) ? Carbon::parse($stats->latest_start) : null;
-            $scheduleRange = null;
-            if ($earliestStart && $latestStart) {
-                $scheduleRange = $earliestStart->isSameDay($latestStart)
-                    ? "{$earliestStart->translatedFormat('d M Y')}, {$earliestStart->format('H:i')}–{$latestStart->format('H:i')}"
-                    : "{$earliestStart->translatedFormat('d M H:i')} – {$latestStart->translatedFormat('d M H:i')}";
-            } elseif ($earliestStart) {
-                $scheduleRange = $earliestStart->translatedFormat('d M Y, H:i');
+            $isSelected = $check['id'] === $selectedCategoryId;
+
+            $base = [
+                'id' => $check['id'],
+                'name' => $check['name'],
+                'type' => $check['type'],
+                'type_label' => ucfirst($check['type']),
+                'participant_count' => $check['participant_count'],
+                'participant_label' => $check['participant_label'],
+                'contingent_count' => $check['contingent_count'],
+                'drawing_status' => $drawing?->status ?? 'not_generated',
+                'is_generated' => $isGenerated,
+                'has_unscheduled_matches' => $unscheduledMatches > 0,
+                'unscheduled_matches_count' => $unscheduledMatches,
+                'total_matches_count' => $totalNonBye > 0 ? $totalNonBye : $totalNodes,
+                'is_eligible' => $check['is_eligible'],
+                'reason' => $check['is_eligible'] ? null : $check['reason'],
+                'format' => $check['format'],
+                'age_category_id' => $check['age_category_id'] ?? null,
+                'age_category_name' => $check['age_category_name'] ?? null,
+            ];
+
+            if ($isSelected) {
+                $percent = $totalNonBye > 0 ? (int) round(($scheduledMatches / $totalNonBye) * 100) : 0;
+                $earliestStart = ! empty($stats->earliest_start) ? Carbon::parse($stats->earliest_start) : null;
+                $latestStart = ! empty($stats->latest_start) ? Carbon::parse($stats->latest_start) : null;
+                $scheduleRange = null;
+                if ($earliestStart && $latestStart) {
+                    $scheduleRange = $earliestStart->isSameDay($latestStart)
+                        ? "{$earliestStart->translatedFormat('d M Y')}, {$earliestStart->format('H:i')}–{$latestStart->format('H:i')}"
+                        : "{$earliestStart->translatedFormat('d M H:i')} – {$latestStart->translatedFormat('d M H:i')}";
+                } elseif ($earliestStart) {
+                    $scheduleRange = $earliestStart->translatedFormat('d M Y, H:i');
+                }
+
+                return [
+                    ...$base,
+                    'drawing_id' => $drawing?->id,
+                    'capacity' => (int) $check['capacity'],
+                    'quota' => (int) $check['capacity'],
+                    'preferred_bracket_type' => $check['preferred_bracket_type'] ?? null,
+                    'available_formats' => $check['available_formats'] ?? [],
+                    'is_round_robin_eligible' => $check['is_round_robin_eligible'] ?? false,
+                    'total_nodes_count' => $totalNodes,
+                    'non_bye_matches_count' => $totalNonBye,
+                    'bye_matches_count' => $totalByes,
+                    'scheduled_matches_count' => $scheduledMatches,
+                    'scheduled_percent' => $percent,
+                    'court_names' => $categoryCourts->get($check['id']),
+                    'schedule_range_formatted' => $scheduleRange,
+                ];
             }
 
-            return [
-                ...collect($check)->except('participants')->all(),
-                'type_label' => ucfirst($check['type']),
-                'quota' => $check['capacity'],
-                'drawing_status' => $drawing?->status ?? 'not_generated',
-                'drawing_id' => $drawing?->id,
-                'is_generated' => $isGenerated,
-                'total_nodes_count' => $totalNodes,
-                'total_matches_count' => $totalNonBye > 0 ? $totalNonBye : $totalNodes,
-                'non_bye_matches_count' => $totalNonBye,
-                'bye_matches_count' => $totalByes,
-                'scheduled_matches_count' => $scheduledMatches,
-                'unscheduled_matches_count' => $unscheduledMatches,
-                'scheduled_percent' => $percent,
-                'has_unscheduled_matches' => $unscheduledMatches > 0,
-                'court_names' => $categoryCourts->get($check['id']),
-                'schedule_range_formatted' => $scheduleRange,
-            ];
+            return $base;
         })->values();
-
-        $selectedCategoryId = $request->string('category')->toString() ?: ($categories->first()['id'] ?? null);
-        $selectedCategory = $activeEvent instanceof Event && $selectedCategoryId
-            ? $activeEvent->matchCategories()->where('is_active', true)->find($selectedCategoryId)
-            : null;
 
         $participants = $selectedCategory instanceof EventMatchCategory
             ? $this->generator->participantsFor($activeEvent, $selectedCategory)
@@ -112,10 +183,6 @@ class TournamentDrawingViewService
             'city' => $participant['city'],
             'members' => $participant['members'] ?? [],
         ])->values();
-
-        if ($selectedCategory && $selectedCategory->type === 'randori') {
-            $this->generator->syncCategoryByes($selectedCategory);
-        }
 
         $selectedDrawing = $selectedCategory
             ? TournamentDrawing::query()
@@ -164,44 +231,27 @@ class TournamentDrawingViewService
             ] : null,
         ])->values() ?? collect();
 
-        $scheduleCourts = $activeEvent instanceof Event
-            ? $activeEvent->courts()->where('is_active', true)->get(['id', 'name'])->map(fn ($court) => [
-                'id' => $court->id,
-                'name' => $court->name,
-            ])->values()
+        $courts = $activeEvent instanceof Event
+            ? $activeEvent->courts()->where('is_active', true)->orderBy('order')->orderBy('id')->get()
             : collect();
 
-        $scheduleSessions = $activeEvent instanceof Event
-            ? $activeEvent->rundowns()->where('is_match_session', true)->orderBy('date')->get()->map(fn ($session) => [
-                'id' => $session->id,
-                'name' => $session->name,
-                'date' => $session->date?->format('Y-m-d'),
-                'date_formatted' => $session->date?->translatedFormat('d F Y'),
-                'start_time' => $session->date?->format('H:i'),
-                'end_time' => $session->end_time?->format('H:i'),
-            ])->values()
+        $sessions = $activeEvent instanceof Event
+            ? $activeEvent->rundowns()->where('is_match_session', true)->orderBy('date')->orderBy('order')->orderBy('id')->get()
             : collect();
 
-        $scheduledMatchesQuery = $activeEvent instanceof Event
-            ? $activeEvent->tournamentMatches()
-                ->whereNotNull('scheduled_start_at')
-                ->with([
-                    'matchCategory:id,name,type',
-                    'court:id,name',
-                    'rundown:id,name',
-                    'redEntry.athlete.contingent:id,name',
-                    'blueEntry.athlete.contingent:id,name',
-                    'participantEntry.athlete.contingent:id,name',
-                ])
-                ->orderBy('scheduled_start_at')
-                ->orderBy('match_sequence')
-                ->get()
-            : collect();
+        $scheduleCourts = $courts->map(fn ($court) => [
+            'id' => $court->id,
+            'name' => $court->name,
+        ])->values();
 
-        $detector = app(TournamentScheduleConflictDetector::class);
-        $scheduleAnalysis = $detector->detectAndAnnotate($scheduledMatchesQuery);
-        $eventSchedule = $scheduleAnalysis['matches'];
-        $scheduleConflictSummary = $scheduleAnalysis['summary'];
+        $scheduleSessions = $sessions->map(fn ($session) => [
+            'id' => $session->id,
+            'name' => $session->name,
+            'date' => $session->date?->format('Y-m-d'),
+            'date_formatted' => $session->date?->translatedFormat('d F Y'),
+            'start_time' => $session->date?->format('H:i'),
+            'end_time' => $session->end_time?->format('H:i'),
+        ])->values();
 
         $workflowStatus = match (true) {
             $drawings->contains(fn (TournamentDrawing $drawing) => $drawing->status === 'in_progress') => 'in_progress',
@@ -213,14 +263,20 @@ class TournamentDrawingViewService
 
         $generatedCategoriesCount = $drawings->whereIn('status', ['generated', 'published', 'in_progress', 'completed'])->count();
         $ungeneratedCategoriesCount = max(0, $categories->count() - $generatedCategoriesCount);
-        $totalNonByeMatches = $activeEvent ? (int) $activeEvent->tournamentMatches()->where('is_bye', false)->count() : 0;
-        $totalScheduledMatches = $activeEvent ? (int) $activeEvent->tournamentMatches()->where('is_bye', false)->whereNotNull('scheduled_start_at')->count() : 0;
+
+        $totalMatches = (int) $matchStats->sum('total_nodes');
+        $totalNonByeMatches = (int) $matchStats->sum('total_non_bye');
+        $totalScheduledMatches = (int) $matchStats->sum('scheduled');
         $totalUnscheduledMatches = max(0, $totalNonByeMatches - $totalScheduledMatches);
 
+        $selectedCategoryData = $categories->firstWhere('id', $selectedCategory?->id);
+
         return [
-            'activeEvent' => $activeEvent?->only(['id', 'name', 'venue', 'city', 'start_date', 'end_date', 'status', 'is_active']),
-            'events' => $accessibleEvents,
             'categories' => $categories,
+            'selectedCategoryData' => $selectedCategoryData,
+            'ageCategories' => $activeEvent instanceof Event
+                ? $activeEvent->ageCategories()->where('is_active', true)->orderBy('order')->get(['id', 'name'])->values()
+                : collect(),
             'selectedCategory' => $selectedCategory?->id,
             'contestants' => $contestants,
             'drawing' => $selectedDrawing ? [
@@ -234,8 +290,6 @@ class TournamentDrawingViewService
             'matches' => $matches,
             'scheduleCourts' => $scheduleCourts,
             'scheduleSessions' => $scheduleSessions,
-            'eventSchedule' => $eventSchedule,
-            'scheduleConflictSummary' => $scheduleConflictSummary,
             'workflow' => [
                 'status' => $workflowStatus,
                 'total_categories' => $categories->count(),
@@ -244,7 +298,7 @@ class TournamentDrawingViewService
                 'generated_categories' => $generatedCategoriesCount,
                 'ungenerated_categories' => $ungeneratedCategoriesCount,
                 'skipped_categories' => $drawings->where('status', 'skipped')->count(),
-                'total_matches' => $activeEvent?->tournamentMatches()->count() ?? 0,
+                'total_matches' => $totalMatches,
                 'total_non_bye_matches' => $totalNonByeMatches,
                 'total_scheduled_matches' => $totalScheduledMatches,
                 'total_unscheduled_matches' => $totalUnscheduledMatches,
@@ -254,8 +308,8 @@ class TournamentDrawingViewService
                 'minimum_rest_minutes' => (int) $activeEvent->minimum_rest_minutes,
                 'minimum_entries_per_category' => (int) $activeEvent->minimum_entries_per_category,
                 'minimum_contingents_per_category' => (int) $activeEvent->minimum_contingents_per_category,
-                'courts_count' => $activeEvent->courts()->where('is_active', true)->count(),
-                'sessions_count' => $activeEvent->rundowns()->where('is_match_session', true)->count(),
+                'courts_count' => $courts->count(),
+                'sessions_count' => $sessions->count(),
                 'ishoma_count' => $activeEvent->rundowns()
                     ->where('is_match_session', false)
                     ->where(function ($sub): void {
@@ -267,8 +321,6 @@ class TournamentDrawingViewService
                     })
                     ->count(),
             ] : null,
-            'capacityStats' => $this->computeScheduleCapacityStats($activeEvent),
-            'canManageDrawing' => $canManageDrawing,
         ];
     }
 
@@ -277,7 +329,7 @@ class TournamentDrawingViewService
      *
      * @return array<string, mixed>
      */
-    public function computeScheduleCapacityStats(?Event $activeEvent): array
+    public function computeScheduleCapacityStats(?Event $activeEvent, ?Collection $courts = null, ?Collection $sessions = null): array
     {
         if (! $activeEvent instanceof Event) {
             return [
@@ -292,8 +344,8 @@ class TournamentDrawingViewService
         }
 
         $duration = max(1, (int) $activeEvent->match_duration_minutes);
-        $courts = $activeEvent->courts()->where('is_active', true)->orderBy('order')->orderBy('id')->get();
-        $sessions = $activeEvent->rundowns()->where('is_match_session', true)->orderBy('date')->orderBy('order')->orderBy('id')->get();
+        $courts = $courts ?? $activeEvent->courts()->where('is_active', true)->orderBy('order')->orderBy('id')->get();
+        $sessions = $sessions ?? $activeEvent->rundowns()->where('is_match_session', true)->orderBy('date')->orderBy('order')->orderBy('id')->get();
 
         $allSlots = collect();
         foreach ($sessions as $session) {

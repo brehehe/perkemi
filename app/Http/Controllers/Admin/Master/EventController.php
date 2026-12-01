@@ -12,6 +12,7 @@ use App\Http\Requests\Admin\Event\UpdateEventRequest;
 use App\Http\Requests\Admin\Event\UpdateHomepageSettingsRequest;
 use App\Models\Event;
 use App\Models\SiteSetting;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -57,47 +58,49 @@ class EventController extends Controller
             $query->where('status', $statusFilter);
         }
 
-        $events = $query->orderByDesc('is_active')
-            ->orderByDesc('start_date')
-            ->orderByDesc('id')
-            ->paginate(9)
-            ->through(function (Event $event) {
-                return [
-                    'id' => $event->id,
-                    'name' => $event->name,
-                    'slug' => $event->slug,
-                    'edition' => $event->edition,
-                    'description' => $event->description,
-                    'venue' => $event->venue,
-                    'city' => $event->city,
-                    'province' => $event->province,
-                    'start_date' => $event->start_date?->format('Y-m-d'),
-                    'end_date' => $event->end_date?->format('Y-m-d'),
-                    'start_date_formatted' => $event->start_date?->translatedFormat('d M Y'),
-                    'end_date_formatted' => $event->end_date?->translatedFormat('d M Y'),
-                    'registration_start' => $event->registration_start?->format('Y-m-d'),
-                    'registration_end' => $event->registration_end?->format('Y-m-d'),
-                    'registration_end_formatted' => $event->registration_end?->translatedFormat('d M Y'),
-                    'is_paid' => (bool) $event->is_paid,
-                    'fee_per_athlete' => (float) $event->fee_per_athlete,
-                    'fee_per_contingent' => (float) $event->fee_per_contingent,
-                    'status' => $event->status instanceof \BackedEnum ? $event->status->value : (string) $event->status,
-                    'is_active' => (bool) $event->is_active,
-                    'organizer' => $event->organizer,
-                    'contact_person' => $event->contact_person,
-                    'contact_phone' => $event->contact_phone,
-                    'rules_doc' => $event->rules_doc,
-                    'cover_image_url' => $event->coverImageUrl(),
-                    'contingents_count' => (int) $event->contingents_count,
-                    'registrations_count' => (int) $event->registrations_count,
-                    'rundowns_count' => (int) $event->rundowns_count,
-                    'results_count' => (int) $event->tournament_results_count,
-                    'created_at' => $event->created_at?->translatedFormat('d M Y'),
-                ];
-            })
-            ->withQueryString();
+        $events = function () use ($query): LengthAwarePaginator {
+            return $query->orderByDesc('is_active')
+                ->orderByDesc('start_date')
+                ->orderByDesc('id')
+                ->paginate(9)
+                ->through(function (Event $event) {
+                    return [
+                        'id' => $event->id,
+                        'name' => $event->name,
+                        'slug' => $event->slug,
+                        'edition' => $event->edition,
+                        'description' => $event->description,
+                        'venue' => $event->venue,
+                        'city' => $event->city,
+                        'province' => $event->province,
+                        'start_date' => $event->start_date?->format('Y-m-d'),
+                        'end_date' => $event->end_date?->format('Y-m-d'),
+                        'start_date_formatted' => $event->start_date?->translatedFormat('d M Y'),
+                        'end_date_formatted' => $event->end_date?->translatedFormat('d M Y'),
+                        'registration_start' => $event->registration_start?->format('Y-m-d'),
+                        'registration_end' => $event->registration_end?->format('Y-m-d'),
+                        'registration_end_formatted' => $event->registration_end?->translatedFormat('d M Y'),
+                        'is_paid' => (bool) $event->is_paid,
+                        'fee_per_athlete' => (float) $event->fee_per_athlete,
+                        'fee_per_contingent' => (float) $event->fee_per_contingent,
+                        'status' => $event->status instanceof \BackedEnum ? $event->status->value : (string) $event->status,
+                        'is_active' => (bool) $event->is_active,
+                        'organizer' => $event->organizer,
+                        'contact_person' => $event->contact_person,
+                        'contact_phone' => $event->contact_phone,
+                        'rules_doc' => $event->rules_doc,
+                        'cover_image_url' => $event->coverImageUrl(),
+                        'contingents_count' => (int) $event->contingents_count,
+                        'registrations_count' => (int) $event->registrations_count,
+                        'rundowns_count' => (int) $event->rundowns_count,
+                        'results_count' => (int) $event->tournament_results_count,
+                        'created_at' => $event->created_at?->translatedFormat('d M Y'),
+                    ];
+                })
+                ->withQueryString();
+        };
 
-        $activeEventQuery = Event::withCount(['contingents', 'registrations', 'rundowns'])
+        $activeEventQuery = Event::withCount(['contingents', 'registrations'])
             ->where('is_active', true)
             ->orderByDesc('start_date')
             ->orderByDesc('id');
@@ -106,15 +109,13 @@ class EventController extends Controller
             $activeEventQuery->whereKey($tenantEvent);
         }
 
-        $activeEvent = $activeEventQuery->first();
-
         $eventStatsQuery = Event::query();
 
         if ($tenantEvent instanceof Event) {
             $eventStatsQuery->whereKey($tenantEvent);
         }
 
-        $stats = [
+        $stats = fn (): array => [
             'total_events' => (clone $eventStatsQuery)->count(),
             'active_events' => (clone $eventStatsQuery)->active()->count(),
             'open_registration' => (clone $eventStatsQuery)->where('status', EventStatus::OpenRegistration)->count(),
@@ -123,9 +124,8 @@ class EventController extends Controller
             'draft_events' => (clone $eventStatsQuery)->where('status', EventStatus::Draft)->count(),
         ];
 
-        $homepageSetting = SiteSetting::current();
         $homepageEventOptionsQuery = Event::query()
-            ->select('id', 'name', 'edition', 'start_date', 'status')
+            ->select('id', 'name', 'edition', 'start_date')
             ->orderByDesc('start_date')
             ->orderByDesc('id');
 
@@ -136,29 +136,37 @@ class EventController extends Controller
         return Inertia::render('Admin/Master/Event/Index', [
             'events' => $events,
             'stats' => $stats,
-            'activeEvent' => $activeEvent ? [
-                'id' => $activeEvent->id,
-                'name' => $activeEvent->name,
-                'edition' => $activeEvent->edition,
-                'venue' => $activeEvent->venue,
-                'city' => $activeEvent->city,
-                'dates' => $activeEvent->start_date?->translatedFormat('d M').' - '.$activeEvent->end_date?->translatedFormat('d M Y'),
-                'contingents_count' => (int) $activeEvent->contingents_count,
-                'registrations_count' => (int) $activeEvent->registrations_count,
-            ] : null,
+            'activeEvent' => function () use ($activeEventQuery): ?array {
+                $activeEvent = $activeEventQuery->first();
+
+                return $activeEvent ? [
+                    'id' => $activeEvent->id,
+                    'name' => $activeEvent->name,
+                    'edition' => $activeEvent->edition,
+                    'venue' => $activeEvent->venue,
+                    'city' => $activeEvent->city,
+                    'dates' => $activeEvent->start_date?->translatedFormat('d M').' - '.$activeEvent->end_date?->translatedFormat('d M Y'),
+                    'contingents_count' => (int) $activeEvent->contingents_count,
+                    'registrations_count' => (int) $activeEvent->registrations_count,
+                ] : null;
+            },
             'filters' => [
                 'search' => $search,
                 'status' => $statusFilter,
             ],
-            'homepageSettings' => [
-                'home_landing_mode' => $homepageSetting->home_landing_mode,
-                'featured_event_id' => $homepageSetting->featured_event_id,
-            ],
-            'homepageEventOptions' => $homepageEventOptionsQuery->get()->map(fn (Event $event) => [
+            'homepageSettings' => function (): array {
+                $homepageSetting = SiteSetting::current();
+
+                return [
+                    'home_landing_mode' => $homepageSetting->home_landing_mode,
+                    'featured_event_id' => $homepageSetting->featured_event_id,
+                ];
+            },
+            'homepageEventOptions' => Inertia::optional(fn () => $homepageEventOptionsQuery->get()->map(fn (Event $event) => [
                 'value' => $event->id,
                 'label' => $event->name.($event->edition ? " — {$event->edition}" : ''),
                 'description' => $event->start_date?->translatedFormat('d M Y'),
-            ]),
+            ])),
             'auth' => [
                 'user' => $request->user() ? [
                     'id' => $request->user()->id,

@@ -10,6 +10,7 @@ use App\Models\EventCourt;
 use App\Models\EventMatchCategory;
 use App\Models\RandoriScore;
 use App\Models\Referee;
+use App\Models\Role;
 use App\Models\TournamentDrawing;
 use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
@@ -46,6 +47,61 @@ test('the report hub exposes every requested report for the selected event', fun
     'rekap per nomor pertandingan' => 'category-recap',
 ]);
 
+test('report navigation bounds rows without truncating the print dataset', function (): void {
+    $event = reportEvent('paged');
+    $court = EventCourt::query()->create(['event_id' => $event->id, 'name' => 'Court Laporan', 'order' => 1, 'is_active' => true]);
+    foreach (range(1, 12) as $number) {
+        reportMatch($event, $court, $number === 12 ? 'randori' : 'embu', $number);
+    }
+    $params = ['event_id' => $event->id, 'report' => 'category-recap'];
+    $full = $this->actingAs(User::factory()->create())->get(route('admin.laporan.index', $params))->assertOk();
+    $full->assertInertia(fn (Assert $page) => $page
+        ->has('dataset.rows', 10)
+        ->where('dataset.pagination.total', 12)
+        ->where('dataset.summary.0.value', 12));
+
+    $headers = [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $full->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Report/Index',
+        'X-Inertia-Partial-Data' => 'dataset,filters,rankingMethod,canSubmitRefereeScores',
+    ];
+    $this->get(route('admin.laporan.index', $params + ['page' => 2]), $headers)->assertOk()
+        ->assertJsonCount(2, 'props.dataset.rows')
+        ->assertJsonPath('props.dataset.pagination.from', 11)
+        ->assertJsonMissingPaths(['props.events', 'props.reportOptions']);
+    $this->get(route('admin.laporan.index', $params + ['search' => 'RANDORI', 'page' => 9]), $headers)->assertOk()
+        ->assertJsonCount(1, 'props.dataset.rows')
+        ->assertJsonPath('props.dataset.pagination.current_page', 1)
+        ->assertJsonPath('props.dataset.rows.0.category', 'Randori Laporan 12');
+
+    $this->get(route('admin.laporan.pdf', $params + ['preview' => 1, 'page' => 1]))
+        ->assertOk()->assertSee('Randori Laporan 12');
+    $this->get(route('admin.laporan.pdf', $params + ['preview' => 1, 'search' => 'RANDORI']))
+        ->assertOk()->assertSee('Randori Laporan 12')->assertDontSee('Embu Laporan 1');
+});
+
+test('Berita Acara filters podium records by discipline for current and legacy categories', function (): void {
+    $event = reportEvent('berita-type');
+    $court = EventCourt::query()->create(['event_id' => $event->id, 'name' => 'Court Laporan', 'order' => 1, 'is_active' => true]);
+    $embu = reportMatch($event, $court, 'embu', 1);
+    $randori = reportMatch($event, $court, 'randori', 2);
+    TournamentResult::query()->create([
+        'event_id' => $event->id, 'event_match_category_id' => $embu->event_match_category_id,
+        'match_category' => 'Embu Laporan 1', 'contingent_name' => 'Tim Embu', 'rank' => TournamentRank::from(1),
+    ]);
+    TournamentResult::query()->create([
+        'event_id' => $event->id, 'match_category' => 'Randori Laporan 2',
+        'contingent_name' => 'Tim Randori', 'rank' => TournamentRank::from(1),
+    ]);
+
+    $this->actingAs(User::factory()->create())->get(route('admin.laporan.rekap-embu', ['event_id' => $event->id, 'type' => 'randori']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('filters.type', 'randori')
+            ->where('recaps.total', 1)
+            ->where('recaps.data.0.match_category', $randori->matchCategory->name));
+});
+
 test('the report hub keeps the explicitly selected event', function (): void {
     $user = User::factory()->create();
     reportEvent('other');
@@ -56,6 +112,20 @@ test('the report hub keeps the explicitly selected event', function (): void {
         ->assertInertia(fn (Assert $page) => $page
             ->where('activeEvent.id', $selectedEvent->id)
             ->has('events', 2));
+});
+
+test('report reads and downloads respect the assigned event on the central host', function (): void {
+    $visible = reportEvent('visible');
+    $hidden = reportEvent('hidden');
+    Role::firstOrCreate(['name' => 'Viewer', 'guard_name' => 'web']);
+    $user = User::factory()->create()->assignRole('Viewer');
+    $visible->users()->attach($user, ['access_role' => Event::AccessRoleViewer]);
+
+    $this->actingAs($user)->get(route('admin.laporan.index', ['event_id' => $visible->id]))
+        ->assertInertia(fn (Assert $page) => $page->has('events', 1)->where('events.0.id', $visible->id));
+    foreach (['index', 'export', 'pdf', 'rekap-embu'] as $route) {
+        $this->get(route("admin.laporan.{$route}", ['event_id' => $hidden->id]))->assertNotFound();
+    }
 });
 
 test('the report hub resolves the all event option to the active event', function (): void {

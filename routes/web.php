@@ -49,6 +49,7 @@ use App\Http\Controllers\Admin\Tournament\WeighInController;
 use App\Http\Controllers\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Auth\NikLoginController;
 use App\Http\Controllers\Auth\PaniteraTokenLoginController;
+use App\Http\Controllers\Auth\PasswordResetController;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\Contingent\AthleteController as ContingentAthleteController;
 use App\Http\Controllers\Contingent\OfficialController as ContingentOfficialController;
@@ -147,6 +148,7 @@ Route::prefix('admin/master')->middleware(['auth', 'event.tenant'])->name('admin
     Route::put('event/{event}/fees', [EventDetailController::class, 'updateFees'])->name('event.update.fees');
     Route::put('event/{event}/tournament-settings', [EventDetailController::class, 'updateTournamentSettings'])->name('event.update.tournament-settings');
     Route::put('event/{event}/participant-rules', [EventDetailController::class, 'updateParticipantRules'])->name('event.update.participant-rules');
+    Route::put('event/{event}/festival-rules', [EventDetailController::class, 'updateFestivalRules'])->name('event.update.festival-rules');
 
     // Event Age Categories (Kelompok Umur & Tarif)
     Route::post('event/{event}/age-category', [EventDetailController::class, 'storeAgeCategory'])->name('event.age-category.store');
@@ -342,6 +344,7 @@ Route::prefix('admin/pertandingan')->middleware(['auth', 'event.tenant'])->name(
 
     // Penimbangan Badan Hari-H (Weigh-In Station)
     Route::get('timbang-badan', [WeighInController::class, 'index'])->name('weigh-in.index');
+    Route::post('timbang-badan/batch', [WeighInController::class, 'batchUpdate'])->name('weigh-in.batch');
     Route::post('timbang-badan/entry/{entry}', [WeighInController::class, 'update'])->name('weigh-in.update');
     Route::post('timbang-badan/category/{matchCategory}/lock', [WeighInController::class, 'lock'])->name('weigh-in.lock');
     Route::post('timbang-badan/category/{matchCategory}/unlock', [WeighInController::class, 'unlock'])->name('weigh-in.unlock');
@@ -373,16 +376,20 @@ Route::prefix('admin/arbitrase')->middleware(['auth', 'event.tenant'])->name('ad
     Route::post('court-coordinator/courts/{eventCourt}/rotate', [CourtCoordinatorController::class, 'rotatePanel'])->name('court-coordinator.rotate');
     Route::post('court-coordinator/courts/{eventCourt}/swap', [CourtCoordinatorController::class, 'swapReferees'])->name('court-coordinator.swap');
     Route::post('court-coordinator/courts/{eventCourt}/reset-duty', [CourtCoordinatorController::class, 'resetDutyCount'])->name('court-coordinator.duty.reset');
+    Route::post('court-coordinator/courts/{eventCourt}/reset-to-reserve', [CourtCoordinatorController::class, 'resetToReserve'])->name('court-coordinator.panel.reset-to-reserve');
     Route::delete('court-coordinator/courts/{eventCourt}/panel', [CourtCoordinatorController::class, 'resetPanel'])->name('court-coordinator.panel.reset');
 });
 
 // Koordinator Court (Panel Operasional Wasit Court)
 Route::prefix('admin/koordinator-court')->middleware(['auth', 'event.tenant'])->name('admin.koordinator-court.')->group(function () {
     Route::get('/', [CourtCoordinatorController::class, 'index'])->name('index');
+    Route::get('courts/{eventCourt}/categories/{matchCategory}/matches', [CourtCoordinatorController::class, 'categoryMatches'])->name('courts.categories.matches');
+    Route::post('courts/{eventCourt}/check-in-codes', [CourtCoordinatorController::class, 'checkInCodes'])->name('courts.check-in-codes');
     Route::post('courts/{eventCourt}/generate', [CourtCoordinatorController::class, 'generatePanel'])->name('generate');
     Route::post('courts/{eventCourt}/rotate', [CourtCoordinatorController::class, 'rotatePanel'])->name('rotate');
     Route::post('courts/{eventCourt}/swap', [CourtCoordinatorController::class, 'swapReferees'])->name('swap');
     Route::post('courts/{eventCourt}/reset-duty', [CourtCoordinatorController::class, 'resetDutyCount'])->name('duty.reset');
+    Route::post('courts/{eventCourt}/reset-to-reserve', [CourtCoordinatorController::class, 'resetToReserve'])->name('panel.reset-to-reserve');
     Route::delete('courts/{eventCourt}/panel', [CourtCoordinatorController::class, 'resetPanel'])->name('panel.reset');
 });
 
@@ -392,10 +399,13 @@ Route::post('admin/panitera/event-context', PaniteraEventContextController::clas
     ->name('admin.panitera.event-context.store');
 Route::prefix('admin/panitera')->middleware(['auth', 'event.tenant'])->name('admin.panitera.')->group(function () {
     Route::get('/', [CourtCoordinatorController::class, 'index'])->name('index');
+    Route::get('courts/{eventCourt}/categories/{matchCategory}/matches', [CourtCoordinatorController::class, 'categoryMatches'])->name('courts.categories.matches');
+    Route::post('courts/{eventCourt}/check-in-codes', [CourtCoordinatorController::class, 'checkInCodes'])->name('courts.check-in-codes');
     Route::post('courts/{eventCourt}/generate', [CourtCoordinatorController::class, 'generatePanel'])->name('courts.generate');
     Route::post('courts/{eventCourt}/rotate', [CourtCoordinatorController::class, 'rotatePanel'])->name('courts.rotate');
     Route::post('courts/{eventCourt}/swap', [CourtCoordinatorController::class, 'swapReferees'])->name('courts.swap');
     Route::post('courts/{eventCourt}/reset-duty', [CourtCoordinatorController::class, 'resetDutyCount'])->name('courts.duty.reset');
+    Route::post('courts/{eventCourt}/reset-to-reserve', [CourtCoordinatorController::class, 'resetToReserve'])->name('courts.panel.reset-to-reserve');
     Route::delete('courts/{eventCourt}/panel', [CourtCoordinatorController::class, 'resetPanel'])->name('courts.panel.reset');
 
     Route::get('scoring', PaniteraDashboardController::class)->name('scoring.index');
@@ -473,6 +483,11 @@ Route::middleware('guest')->group(function () {
     Route::get('register', [RegisteredUserController::class, 'create'])->name('register');
     Route::post('register', [RegisteredUserController::class, 'store'])
         ->middleware('throttle:30,1');
+
+    Route::get('forgot-password', [PasswordResetController::class, 'requestLink'])->name('password.request');
+    Route::post('forgot-password', [PasswordResetController::class, 'sendLink'])->middleware('throttle:6,1')->name('password.email');
+    Route::get('reset-password/{token}', [PasswordResetController::class, 'edit'])->where('token', '[a-f0-9]{64}')->name('password.reset');
+    Route::post('reset-password', [PasswordResetController::class, 'update'])->middleware('throttle:6,1')->name('password.update');
 });
 
 // Wasit signed check-in (accessible with or without login via signed HMAC URL)

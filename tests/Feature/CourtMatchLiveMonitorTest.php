@@ -11,11 +11,12 @@ use App\Models\TournamentDrawing;
 use App\Models\TournamentMatch;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
-test('panitera and admin can view court monitor in match mode with embu and randori data', function () {
+test('the admin court monitor keeps the Embu snapshot contract in each mode', function (string $mode) {
     $role = Role::findOrCreate('Super Admin', 'web');
     $user = User::factory()->create([
         'name' => 'Admin Test',
@@ -67,21 +68,77 @@ test('panitera and admin can view court monitor in match mode with embu and rand
         'is_bye' => false,
     ]);
 
-    $response = $this->actingAs($user)
-        ->get(route('admin.panitera.monitors.show', [
+    DB::enableQueryLog();
+    try {
+        $response = $this->actingAs($user)->get(route('admin.panitera.monitors.show', [
             'eventCourt' => $court->id,
             'event_id' => $event->id,
-            'mode' => 'match',
+            'mode' => $mode,
         ]));
+        $queries = collect(DB::getQueryLog())->pluck('query');
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
 
     $response->assertOk();
     $response->assertInertia(fn (Assert $page) => $page
         ->component('Admin/Panitera/CourtMonitor')
-        ->where('mode', 'match')
+        ->where('mode', $mode)
         ->where('monitor.active_match.id', $match->id)
         ->has('monitor.active_match.judge_scores')
         ->has('monitor.active_match.var_stream_url')
+        ->where('monitor.progress.total', 1)
+        ->where('monitor.progress.completed', 0)
+        ->where('monitor.categories_on_court.0.total_matches', 1)
     );
+    expect($queries->implode(' '))->not->toContain('from "randori_scores"')
+        ->and($queries->filter(fn (string $query) => str_contains(strtolower($query), 'group by "event_match_category_id"')))->toHaveCount(1);
+
+    if ($mode === 'match') {
+        $stateUrl = route('admin.panitera.monitors.state', ['eventCourt' => $court->id, 'event_id' => $event->id]);
+        $this->getJson($stateUrl.'&match_id=invalid')->assertOk()->assertJsonPath('active_match.id', $match->id);
+    }
+})->with(['arena', 'match', 'timer', 'result', 'officials']);
+
+test('a pinned Randori snapshot shows the stored BYE and keeps court progress separate from the bracket', function () {
+    $admin = User::factory()->create()->assignRole(Role::findOrCreate('Super Admin', 'web'));
+    $event = Event::query()->create([
+        'name' => 'Monitor Randori', 'slug' => 'monitor-randori', 'city' => 'Surabaya', 'venue' => 'GOR Uji',
+        'start_date' => now(), 'end_date' => now(), 'is_active' => true,
+    ]);
+    $court = EventCourt::query()->create(['event_id' => $event->id, 'name' => 'Court 1', 'order' => 1]);
+    $category = EventMatchCategory::query()->create(['event_id' => $event->id, 'name' => 'Randori', 'type' => 'randori']);
+    $drawing = TournamentDrawing::query()->create([
+        'event_id' => $event->id, 'event_match_category_id' => $category->id, 'status' => 'published',
+    ]);
+    $match = TournamentMatch::query()->create([
+        'event_id' => $event->id, 'event_court_id' => $court->id, 'event_match_category_id' => $category->id,
+        'tournament_drawing_id' => $drawing->id, 'match_sequence' => 1, 'phase' => 'preliminary', 'status' => 'completed',
+        'round_label' => 'Babak Penyisihan',
+    ]);
+    $bye = $match->replicate();
+    $bye->fill(['match_sequence' => 2, 'status' => 'pending', 'is_bye' => true]);
+    $bye->save();
+
+    $this->actingAs($admin)->getJson(route('admin.panitera.monitors.state', [
+        'eventCourt' => $court, 'event_id' => $event->id, 'match_id' => $match->id,
+    ]))->assertOk()
+        ->assertJsonPath('active_match.id', $match->id)
+        ->assertJsonPath('last_result.id', $match->id)
+        ->assertJsonPath('progress', ['total' => 1, 'completed' => 1])
+        ->assertJsonPath('category_recap.total_matches', 2)
+        ->assertJsonPath('category_recap.matches.1.status', 'pending');
+
+    expect($bye->fresh()->status)->toBe('pending');
+
+    $active = $match->replicate();
+    $active->fill(['match_sequence' => 3, 'status' => 'in_progress']);
+    $active->save();
+    $timerUrl = route('admin.panitera.monitors.timer', ['eventCourt' => $court, 'event_id' => $event->id]);
+
+    $this->getJson($timerUrl)->assertOk()->assertJsonPath('match_id', $active->id);
+    $this->getJson($timerUrl.'&match_id='.$match->id)->assertOk()->assertJsonPath('match_id', $match->id);
 });
 
 test('court monitor in result mode shows live judge scores without panitera saving result', function () {

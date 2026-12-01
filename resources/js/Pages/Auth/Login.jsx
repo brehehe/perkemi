@@ -401,7 +401,7 @@ export default function Login({ totalAthletes = 520, totalProvinces = 38, year =
                                             className="label-text dark:text-[#b5afa6]"
                                         />
                                         <Link
-                                            href="#"
+                                            href="/forgot-password"
                                             className="text-xs font-medium transition-colors hover:underline hover:opacity-90"
                                             style={{ color: '#d4a843' }}
                                         >

@@ -1,9 +1,11 @@
 import Modal from '@/Components/UI/Overlays/Modal';
 import Tabs from '@/Components/UI/Navigation/Tabs';
+import Badge from '@/Components/UI/Elements/Badge';
+import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import { Button, Input } from '@/Components/UI';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, Link, router } from '@inertiajs/react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
     RefereeRankingChart,
     ScoreDistributionChart,
@@ -691,34 +693,46 @@ export default function Evaluation({
     certificationOptions = [],
 }) {
     const [search, setSearch] = useState(filters.search || '');
-    const [selectedCert, setSelectedCert] = useState(filters.certification || '');
+    const selectedCert = filters.certification || '';
+    const [filtering, setFiltering] = useState(false);
+    const [filterError, setFilterError] = useState('');
     const [activeView, setActiveView] = useState('overview');
     const [selectedReferee, setSelectedReferee] = useState(null);
     const activeStatus = filters.status || 'all';
 
+    useEffect(() => setSearch(filters.search || ''), [activeEvent?.id, filters.search]);
+
     const visitFilters = (next = {}) => {
+        if (filtering) return;
+        const fail = () => { setFilterError('Evaluasi belum dapat dimuat. Coba terapkan filter lagi.'); return false; };
         router.get('/admin/arbitrase/evaluasi', {
             event_id: activeEvent?.id,
-            search,
-            certification: selectedCert,
+            search: filters.search || undefined,
+            certification: selectedCert || undefined,
             status: activeStatus,
             ...next,
         }, {
             preserveScroll: true,
             preserveState: true,
             replace: true,
+            only: ['filters', 'summary', 'referees', 'ranking', 'scoreDistribution', 'contingentAnalysis', 'arbitrationRecommendations', 'heatmap', 'certificationOptions'],
+            showProgress: false,
+            onStart: () => { setFilterError(''); setFiltering(true); },
+            onNetworkError: fail,
+            onHttpException: (response) => response.status >= 500 ? fail() : undefined,
+            onFinish: () => setFiltering(false),
         });
     };
 
     const exportUrl = useMemo(() => {
         const params = new URLSearchParams();
         if (activeEvent?.id) params.set('event_id', activeEvent.id);
-        if (search) params.set('search', search);
+        if (filters.search) params.set('search', filters.search);
         if (selectedCert) params.set('certification', selectedCert);
         if (activeStatus !== 'all') params.set('status', activeStatus);
 
         return `/admin/arbitrase/evaluasi/export?${params.toString()}`;
-    }, [activeEvent?.id, activeStatus, search, selectedCert]);
+    }, [activeEvent?.id, activeStatus, filters.search, selectedCert]);
 
     const statusTabs = [
         { key: 'all', label: 'Semua Wasit', count: summary.total_referees ?? 0 },
@@ -748,40 +762,100 @@ export default function Evaluation({
             <Head title="Evaluasi & Analisis Perwasitan (Anti-Bias) | Smart Perkemi" />
 
             <div className="space-y-5 pb-10 sm:space-y-6">
-                <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl sm:p-6 print:hidden">
-                    <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" />
-                    <div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                        <div className="max-w-3xl">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#e1b94e]">
-                                    <i className="fa-solid fa-scale-unbalanced" aria-hidden="true" />
-                                    Arbitrase & Dewan Wasit
-                                </p>
-                                <span className="rounded-full border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                                    Modul Anti-Bias Aktif
+                {/* Perkemi Standard Page Header */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden">
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                            <Badge variant="emerald" size="sm" dot>
+                                Arbitrase & Dewan Wasit · Modul Anti-Bias
+                            </Badge>
+                            {activeEvent && (
+                                <>
+                                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                        {activeEvent.name}
+                                    </span>
+                                </>
+                            )}
+                            {activeEvent?.city && (
+                                <span className="text-xs text-slate-400">
+                                    · {activeEvent.city}
                                 </span>
-                            </div>
-                            <h1 className="mt-2 text-2xl font-bold md:text-3xl">Evaluasi & Analisis Perwasitan</h1>
-                            <p className="mt-2 text-sm leading-6 text-white/70">
-                                Peringkat kualitas wasit, konsistensi skor, nilai terbuang, dan audit independensi kedaerahan dalam satu rapor evaluasi.
-                            </p>
+                            )}
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-2 self-start xl:self-auto">
-                            <Link href="/admin/arbitrase/scoring" className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-3 text-xs font-semibold text-white/90 hover:bg-white/10">
-                                <i className="fa-solid fa-chart-column" aria-hidden="true" />
-                                Hasil Nilai
-                            </Link>
-                            <Button type="button" variant="outline" size="sm" onClick={() => window.print()} className="border-white/20 bg-white/5 text-xs text-white hover:bg-white/10" iconLeft={<i className="fa-solid fa-print" aria-hidden="true" />}>
-                                Cetak
-                            </Button>
-                            <a href={exportUrl} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white shadow hover:bg-emerald-700">
-                                <i className="fa-solid fa-file-excel" aria-hidden="true" />
-                                Excel
-                            </a>
-                        </div>
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Evaluasi & Analisis Perwasitan
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                            Peringkat kualitas wasit, konsistensi skor, nilai terbuang, dan audit independensi kedaerahan dalam satu rapor evaluasi.
+                        </p>
                     </div>
-                </section>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <Button
+                            as="a"
+                            key={exportUrl}
+                            href={exportUrl}
+                            pill
+                            variant="primary"
+                            size="md"
+                            iconLeft={<i className="fa-solid fa-file-excel text-xs" />}
+                        >
+                            Export Excel
+                        </Button>
+                        <ActionMenuDropdown
+                            label="Menu Aksi"
+                            theme="dark"
+                            menuHeader="Aksi Evaluasi"
+                            icon={<i className="fa-solid fa-sliders text-xs text-white" />}
+                            items={[
+                                {
+                                    label: 'Cetak Dokumen Evaluasi',
+                                    description: 'Cetak rapor evaluasi ke kertas atau PDF',
+                                    icon: <i className="fa-solid fa-print text-slate-400" />,
+                                    onClick: () => window.print(),
+                                    tone: 'default',
+                                    badge: 'Print',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Hasil Nilai & Scoring',
+                                    description: 'Buka laporan penilaian skor wasit Embu & Randori',
+                                    icon: <i className="fa-solid fa-chart-column text-emerald-500" />,
+                                    href: `/admin/arbitrase/scoring?event_id=${encodeURIComponent(activeEvent?.id || '')}`,
+                                    isLink: true,
+                                    tone: 'emerald',
+                                },
+                                {
+                                    label: 'Penugasan Court & Wasit',
+                                    description: 'Atur susunan court wasit dan absensi barcode',
+                                    icon: <i className="fa-solid fa-user-shield text-blue-500" />,
+                                    href: `/admin/pertandingan/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'blue',
+                                },
+                                {
+                                    label: 'Data Wasit Event',
+                                    description: 'Kelola roster dan tingkatan lisensi wasit',
+                                    icon: <i className="fa-solid fa-users text-amber-500" />,
+                                    href: `/admin/arbitrase/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'gold',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Bagan Drawing',
+                                    description: 'Buka bagan pertandingan event',
+                                    icon: <i className="fa-solid fa-sitemap text-slate-400" />,
+                                    href: `/admin/pertandingan/drawing?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                            ]}
+                        />
+                    </div>
+                </div>
 
                 <div className="hidden border-b-2 border-black pb-4 text-center print:block">
                     <h1 className="text-xl font-black uppercase">Laporan Evaluasi & Analisis Perwasitan</h1>
@@ -821,8 +895,12 @@ export default function Evaluation({
                         <Tabs tabs={statusTabs} activeTab={activeStatus} onChange={(status) => visitFilters({ status })} variant="pills" />
                     </div>
 
+                    {filtering && <p role="status" className="mt-2 text-sm text-slate-500">Memperbarui evaluasi…</p>}
+                    {filterError && <p role="alert" className="mt-2 text-sm text-rose-700 dark:text-rose-300">{filterError}</p>}
                     <form onSubmit={(event) => { event.preventDefault(); visitFilters({ search, certification: selectedCert }); }} className="mt-4 flex flex-col gap-3 border-t border-[#eee8e0] pt-4 sm:flex-row sm:items-center">
                         <Input
+                            type="search"
+                            aria-label="Cari evaluasi wasit"
                             value={search}
                             onChange={(event) => setSearch(event.target.value)}
                             placeholder="Cari nama, daerah, atau lisensi..."
@@ -832,13 +910,13 @@ export default function Evaluation({
                             onClear={() => { setSearch(''); visitFilters({ search: '' }); }}
                             containerClassName="w-full sm:w-80"
                         />
-                        <select value={selectedCert} onChange={(event) => { setSelectedCert(event.target.value); visitFilters({ certification: event.target.value }); }} className="min-h-9 rounded-xl border border-[#d8cfc4] bg-[#fbfaf8] px-3 text-xs font-semibold text-[#2d2722] focus:border-[#d4a843] focus:outline-none sm:w-52">
+                        <select aria-label="Sertifikasi wasit" value={selectedCert} onChange={(event) => { visitFilters({ certification: event.target.value }); }} className="min-h-9 rounded-xl border border-[#d8cfc4] bg-[#fbfaf8] px-3 text-xs font-semibold text-[#2d2722] focus:border-[#d4a843] focus:outline-none sm:w-52">
                             <option value="">Semua Sertifikasi</option>
                             {certificationOptions.map((option) => <option key={option} value={option}>{option}</option>)}
                         </select>
-                        <Button type="submit" variant="dark" size="sm">Terapkan Filter</Button>
+                        <Button type="submit" data-viewer-allowed variant="dark" size="sm">Terapkan Filter</Button>
                         {(search || selectedCert || activeStatus !== 'all') && (
-                            <button type="button" onClick={() => { setSearch(''); setSelectedCert(''); visitFilters({ search: '', certification: '', status: 'all' }); }} className="text-xs font-bold text-[#b92f24] hover:underline">
+                            <button type="button" onClick={() => { setSearch(''); visitFilters({ search: '', certification: '', status: 'all' }); }} className="text-xs font-bold text-[#b92f24] hover:underline">
                                 Reset
                             </button>
                         )}

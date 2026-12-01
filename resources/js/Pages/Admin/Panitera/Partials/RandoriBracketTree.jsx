@@ -827,7 +827,6 @@ export default function RandoriBracketTree({
             <div className="overflow-hidden rounded-2xl border border-[#e5ded4] dark:border-white/10 bg-white dark:bg-[#151210] shadow-sm">
                 <div
                     ref={scrollContainerRef}
-                    tabIndex={0}
                     aria-label={`Bagan Randori ${categoryName}, geser horizontal untuk melihat alur babak`}
                     className="overflow-x-auto p-6 scrollbar-thin scrollbar-thumb-amber-300 dark:scrollbar-thumb-amber-600 scrollbar-track-stone-100 dark:scrollbar-track-stone-900 bg-gradient-to-r from-stone-50/50 dark:from-black/20 via-white dark:via-[#151210] to-stone-50/50 dark:to-black/20"
                 >

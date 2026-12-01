@@ -144,7 +144,10 @@ test('school evidence is private, cannot be self-verified, and gates approval un
     expect($athlete->fresh()->school_verified_by)->toBe($context['admin']->id);
     expect($context['registration']->fresh()->status)->toBe(RegistrationStatus::Verified);
     $this->actingAs($context['owner'])->get($base.'/detail')->assertInertia(fn (Assert $page) => $page
-        ->where('canVerifySchool', false)->where('athletes.0.school_verification_valid', true)->missing('athletes.0.school_verification_hash'));
+        ->where('canVerifySchool', false)
+        ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+            ->where('athletes.0.school_verification_valid', true)
+            ->missing('athletes.0.school_verification_hash')));
 });
 
 test('identity and school edits invalidate school verification and previous registration approval', function () {
@@ -184,7 +187,10 @@ test('authorized administrators can verify school data and approve registration 
     expect($athlete->fresh()->school_verified_by)->toBe($reviewer->id);
     expect($context['registration']->fresh()->status)->toBe(RegistrationStatus::Verified);
     $this->actingAs($reviewer)->get($base.'/detail')->assertInertia(fn (Assert $page) => $page
-        ->where('canVerifySchool', true)->where('athletes.0.school_verification_valid', true));
+        ->where('canVerifySchool', true)
+        ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+            ->where('athletes.0.school_verification_valid', true)
+            ->missing('athletes.0.school_verification_hash')));
 })->with(['global admin' => 'global_admin', 'event administrator' => Event::AccessRoleAdmin, 'event responsible person' => Event::AccessRoleResponsible]);
 
 test('an organizer can require school documents separately from school verification', function () {

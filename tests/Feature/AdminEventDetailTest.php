@@ -11,11 +11,12 @@ use App\Models\Rundown;
 use App\Models\TournamentResult;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
-test('admin can access default event detail page and see active event with tabs data', function () {
+test('admin can request all event detail data explicitly', function () {
     $user = User::factory()->create();
 
     $event = Event::create([
@@ -66,7 +67,7 @@ test('admin can access default event detail page and see active event with tabs 
         'is_active' => true,
     ]);
 
-    $response = $this->actingAs($user)->get('/admin/master/event/detail');
+    $response = $this->actingAs($user)->get('/admin/master/event/detail?tab=all');
 
     $response->assertStatus(200);
     $response->assertInertia(fn (Assert $page) => $page
@@ -618,6 +619,80 @@ test('admin event detail scopes data when specific tab is requested for lightwei
         ->where('arbitrationScores', [])
         ->where('arbitrationAttendances', [])
     );
+});
+
+function createEventDetailFixture(): Event
+{
+    return Event::create([
+        'name' => 'Event Detail V7', 'slug' => 'event-detail-v7',
+        'venue' => 'GOR Uji', 'city' => 'Surabaya', 'province' => 'Jawa Timur',
+        'start_date' => '2026-10-24', 'end_date' => '2026-10-26', 'is_active' => true,
+    ]);
+}
+
+test('event detail supports each requested tab and resolves invalid tabs to information', function (?string $tab, string $expected): void {
+    $event = createEventDetailFixture();
+    $this->actingAs(User::factory()->create())
+        ->get(route('admin.master.event.detail.default', ['event_id' => $event->id, 'tab' => $tab]))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('Admin/Master/Event/Detail')
+            ->where('event.id', $event->id)
+            ->where('activeTab', $expected));
+})->with([
+    'default' => [null, 'info'],
+    'unknown' => ['unknown', 'info'],
+    ...collect(['info', 'dates', 'fees', 'festival_rules', 'participant_rules', 'age_categories', 'matches',
+        'courts', 'rundown', 'clerks', 'arbitration', 'officials_roster', 'field_coordinators', 'referees', 'sync'])
+        ->mapWithKeys(fn (string $tab): array => [$tab => [$tab, $tab]])->all(),
+]);
+
+test('changing event detail tabs excludes the summary and unrelated queries', function (): void {
+    $event = createEventDetailFixture();
+    $target = route('admin.master.event.detail.default', ['event_id' => $event->id]);
+    $this->actingAs(User::factory()->create());
+    $initial = $this->get($target)->assertOk();
+    $initial->assertInertia(fn (Assert $page) => $page
+        ->where('activeTab', 'info')
+        ->where('arbitrationSummary', [])
+        ->where('matchCategories', []));
+
+    $headers = ['X-Inertia' => 'true', 'X-Inertia-Version' => $initial->inertiaPage()['version']];
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $expanded = $this->get($target.'&tab=all', $headers)->assertOk();
+        $expandedCount = count(DB::getQueryLog());
+        DB::flushQueryLog();
+
+        $full = $this->get($target.'&tab=fees', $headers)->assertOk();
+        $fullCount = count(DB::getQueryLog());
+        DB::flushQueryLog();
+
+        $partial = $this->get($target.'&tab=fees', $headers + [
+            'X-Inertia-Partial-Component' => 'Admin/Master/Event/Detail',
+            'X-Inertia-Partial-Data' => 'activeTab,event,paymentMethods',
+        ])->assertOk();
+        $queries = DB::getQueryLog();
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $partial->assertJsonPath('props.activeTab', 'fees')
+        ->assertJsonPath('props.event.id', $event->id)
+        ->assertJsonMissingPaths(['props.counts', 'props.allEvents', 'props.arbitrationPersonnel', 'props.matchCategories']);
+    expect(count($queries))->toBeLessThan($fullCount)
+        ->and($fullCount)->toBeLessThan($expandedCount)
+        ->and(strlen($partial->getContent()))->toBeLessThan(strlen($full->getContent()))
+        ->and(collect($queries)->pluck('query')->implode(' '))->not->toContain('referee_check_in_codes', 'embu_judge_scores');
+});
+
+test('an explicit missing event does not fall back to the active event', function (): void {
+    createEventDetailFixture();
+    $this->actingAs(User::factory()->create())
+        ->get(route('admin.master.event.detail.default', ['event_id' => (string) str()->uuid(), 'tab' => 'info']))
+        ->assertNotFound();
 });
 
 test('admin can quickly create user from event detail modal and attach to event', function () {

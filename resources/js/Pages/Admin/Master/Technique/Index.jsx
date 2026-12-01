@@ -1,3 +1,4 @@
+import MasterListSearch, { useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -11,7 +12,7 @@ export default function TechniqueIndex({
     filters = { search: '' },
     auth = {},
 }) {
-    const [search, setSearch] = useState(filters.search || '');
+    const list = useMasterList({ url: '/admin/master/technique', only: ['techniques'], appliedSearch: filters.search });
     const [editing, setEditing] = useState(null);
     const [deleting, setDeleting] = useState(null);
     const [isOpen, setIsOpen] = useState(false);
@@ -67,11 +68,6 @@ export default function TechniqueIndex({
             : form.post('/admin/master/technique', options);
     };
 
-    const applySearch = (event) => {
-        event.preventDefault();
-        router.get('/admin/master/technique', { search }, { preserveState: true, replace: true });
-    };
-
     return (
         <AdminLayout auth={auth} title="Master Teknik Embu">
             <Head title="Master Teknik Embu - Smart Perkemi" />
@@ -112,20 +108,12 @@ export default function TechniqueIndex({
                 {/* ════ TABLE CONTAINER & SEARCH BAR ════ */}
                 <div className="overflow-hidden rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <form onSubmit={applySearch} className="w-full sm:max-w-sm">
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder="Cari nama teknik atau kategori..."
-                                iconLeft={<i className="fa-solid fa-magnifying-glass" />}
-                                clearable
-                                onClear={() => {
-                                    setSearch('');
-                                    router.get('/admin/master/technique', { search: '' }, { preserveState: true, replace: true });
-                                }}
-                                size="sm"
-                            />
-                        </form>
+                        <MasterListSearch
+                            list={list}
+                            label="Cari teknik"
+                            placeholder="Cari nama teknik atau kategori..."
+                            applySearch={(search) => list.visit({ search })}
+                        />
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <strong className="text-slate-900 dark:text-white">{techniques.total || 0}</strong> teknik terdaftar
                         </span>
@@ -133,7 +121,7 @@ export default function TechniqueIndex({
 
                     {techniques.data?.length ? (
                         <>
-                            <TableContainer ariaLabel="Tabel master teknik embu">
+                            <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel master teknik embu">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
                                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-[#ede9e1] dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-bold tracking-wider">
@@ -212,15 +200,16 @@ export default function TechniqueIndex({
                             <Pagination
                                 pagination={techniques}
                                 label="teknik"
-                                onPageChange={(page) => router.get('/admin/master/technique', { search, page }, { preserveState: true })}
+                                disabled={list.pendingQuery !== null}
+                                onPageChange={(page) => list.visit({ ...filters, page }, { replace: false })}
                             />
                         </>
                     ) : (
                         <div className="p-8">
                             <EmptyState
-                                title="Belum ada data teknik"
-                                description="Tambahkan materi teknik Embu agar dapat dipilih dalam penilaian dan aturan pertandingan."
-                                action={<Button onClick={startCreate}>Tambah Teknik Baru</Button>}
+                                title={filters.search ? 'Tidak ada hasil pencarian' : 'Belum ada data teknik'}
+                                description={filters.search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan materi teknik Embu agar dapat dipilih dalam penilaian dan aturan pertandingan.'}
+                                action={filters.search ? <Button onClick={() => { list.setSearch(''); list.visit({ search: '' }); }}>Hapus pencarian</Button> : <Button onClick={startCreate}>Tambah Teknik Baru</Button>}
                             />
                         </div>
                     )}

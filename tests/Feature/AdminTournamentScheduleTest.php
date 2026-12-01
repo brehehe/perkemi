@@ -101,9 +101,39 @@ test('event administrator can open the per-event schedule board', function () {
             ->where('courts.0.id', $fixture['court']->id)
             ->has('sessions', 1)
             ->where('sessions.0.id', $fixture['session']->id)
-            ->has('matches', 1)
-            ->where('matches.0.id', $fixture['match']->id)
-            ->where('matches.0.category_name', 'Randori Putra Kelas 55 kg'));
+            ->missing('scheduleBoard')
+            ->loadDeferredProps('schedule-board', fn (Assert $deferred) => $deferred
+                ->has('scheduleBoard.matches', 1)
+                ->where('scheduleBoard.matches.0.id', $fixture['match']->id)
+                ->where('scheduleBoard.matches.0.category_name', 'Randori Putra Kelas 55 kg')));
+});
+
+test('schedule board excludes soft deleted matches from unscheduled totals', function () {
+    $user = User::factory()->create();
+    $fixture = createTournamentScheduleFixture($user, 'soft-deleted');
+    $deletedMatch = TournamentMatch::create([
+        'tournament_drawing_id' => $fixture['drawing']->id,
+        'event_id' => $fixture['event']->id,
+        'event_match_category_id' => $fixture['category']->id,
+        'phase' => 'final',
+        'round_label' => 'Final',
+        'match_sequence' => 2,
+        'bracket_position' => 1,
+        'red_label' => 'Pemenang Partai #1',
+        'blue_label' => 'Atlet Finalis',
+        'status' => 'pending',
+        'is_bye' => false,
+        'metadata' => ['athlete_ids' => []],
+    ]);
+    $deletedMatch->delete();
+
+    $this->actingAs($user)
+        ->get('/admin/pertandingan/jadwal?event_id='.$fixture['event']->id)
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->loadDeferredProps('schedule-board', fn (Assert $deferred) => $deferred
+                ->where('scheduleBoard.summary.unscheduled_matches', 0)
+                ->where('scheduleBoard.categories.0.total_count', 1)));
 });
 
 test('event administrator can move one match to an empty slot without moving another match', function () {
@@ -153,6 +183,74 @@ test('event administrator can move one match to an empty slot without moving ano
         ->and($secondMatch->fresh()->event_court_id)->toBe($fixture['court']->id)
         ->and($secondMatch->fresh()->scheduled_start_at->format('Y-m-d H:i'))->toBe('2026-11-07 08:30')
         ->and($secondMatch->fresh()->scheduled_end_at->format('Y-m-d H:i'))->toBe('2026-11-07 08:40');
+});
+
+test('manual and category scheduling respect an official break inside a session', function () {
+    $user = User::factory()->create();
+    $fixture = createTournamentScheduleFixture($user, 'schedule-protected-break');
+    $event = $fixture['event'];
+    $match = $fixture['match'];
+    $court = $fixture['court'];
+    $session = $fixture['session'];
+
+    Rundown::create([
+        'event_id' => $event->id,
+        'date' => '2026-11-07 08:00:00',
+        'end_time' => '2026-11-07 08:20:00',
+        'name' => 'Jeda ISHOMA',
+        'type' => 'Istirahat',
+        'is_match_session' => false,
+        'order' => 2,
+    ]);
+
+    $this->actingAs($user)->get(route('admin.pertandingan.schedule', ['event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('breaks.0.start_time', '08:00')
+            ->where('breaks.0.end_time', '08:20')
+            ->where('sessions.0.end_date', '2026-11-07'));
+    $this->put(route('admin.pertandingan.schedule.matches.update', $match), [
+        'event_id' => $event->id,
+        'event_court_id' => $court->id,
+        'rundown_id' => $session->id,
+        'start_time' => '08:10',
+    ])->assertSessionHasErrors(['schedule' => 'Partai tidak dapat dipindahkan ke waktu istirahat resmi event.']);
+    expect($match->fresh()->scheduled_start_at->format('H:i'))->toBe('08:00');
+
+    $route = route('admin.pertandingan.schedule.categories.move-court', $fixture['category']);
+    $this->post($route, [
+        'event_id' => $event->id,
+        'event_court_id' => $court->id,
+        'target_rundown_id' => $session->id,
+        'target_start_time' => '08:10',
+        'placement_mode' => 'at_slot',
+    ])->assertSessionHasErrors('schedule');
+    expect($match->fresh()->scheduled_start_at->format('H:i'))->toBe('08:00');
+
+    $this->post($route, [
+        'event_id' => $event->id,
+        'event_court_id' => $court->id,
+        'placement_mode' => 'auto',
+    ])->assertSessionHasNoErrors();
+    expect($match->fresh()->scheduled_start_at->format('H:i'))->toBe('08:20');
+});
+
+test('a manual slot after midnight keeps the next day of its session', function () {
+    $user = User::factory()->create();
+    $fixture = createTournamentScheduleFixture($user, 'schedule-overnight');
+    $fixture['session']->update([
+        'date' => '2026-11-07 23:30:00',
+        'end_time' => '2026-11-08 01:00:00',
+    ]);
+
+    $this->actingAs($user)
+        ->put(route('admin.pertandingan.schedule.matches.update', $fixture['match']), [
+            'event_id' => $fixture['event']->id,
+            'event_court_id' => $fixture['court']->id,
+            'rundown_id' => $fixture['session']->id,
+            'start_time' => '00:10',
+        ])->assertSessionHasNoErrors();
+
+    expect($fixture['match']->fresh()->scheduled_start_at->format('Y-m-d H:i'))->toBe('2026-11-08 00:10');
 });
 
 test('event administrator can swap two individual matches without changing other matches', function () {
@@ -518,11 +616,11 @@ test('on match day, admin can reschedule upcoming matches even when drawing is p
         ->and($fixture['match']->fresh()->scheduled_start_at->format('H:i'))->toBe('08:00');
 });
 
-test('completed matches cannot be rescheduled to preserve match score integrity', function () {
+test('active and completed matches cannot be moved or unscheduled', function (string $status) {
     $user = User::factory()->create();
     $fixture = createTournamentScheduleFixture($user, 'completed-match-locked');
 
-    $fixture['match']->update(['status' => 'completed']);
+    $fixture['match']->update(['status' => $status]);
 
     $newCourt = EventCourt::create([
         'event_id' => $fixture['event']->id,
@@ -540,8 +638,12 @@ test('completed matches cannot be rescheduled to preserve match score integrity'
         ])
         ->assertSessionHasErrors(['schedule']);
 
+    $this->delete(route('admin.pertandingan.schedule.matches.destroy', $fixture['match']), [
+        'event_id' => $fixture['event']->id,
+    ])->assertSessionHasErrors('schedule');
+
     expect($fixture['match']->fresh()->event_court_id)->toBe($fixture['court']->id);
-});
+})->with(['in_progress', 'completed']);
 
 test('admin can swap two matches within the same category without sequence order violation', function () {
     $user = User::factory()->create();
@@ -632,6 +734,24 @@ test('admin can trigger automatic match schedule generation from schedule page',
         ->assertRedirect()
         ->assertSessionHasNoErrors()
         ->assertSessionHas('success');
+});
+
+test('published schedules cannot be regenerated from the schedule form', function () {
+    $user = User::factory()->create();
+    $fixture = createTournamentScheduleFixture($user, 'published-schedule-generation');
+    $event = $fixture['event'];
+    $event->tournamentDrawings()->update(['status' => 'published']);
+    $duration = $event->match_duration_minutes;
+
+    $this->actingAs($user)
+        ->post('/admin/pertandingan/jadwal/generate', [
+            'event_id' => $event->id,
+            'match_duration_minutes' => $duration + 1,
+        ])
+        ->assertRedirect()
+        ->assertSessionHasErrors('schedule');
+
+    expect($event->fresh()->match_duration_minutes)->toBe($duration);
 });
 
 test('user with role Pertandingan can access schedule, drawing, and generate schedule without 403', function () {

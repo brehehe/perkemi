@@ -19,7 +19,8 @@ class PublicAthleteController extends Controller
 {
     public function index(Request $request): Response
     {
-        $search = mb_substr(trim((string) $request->query('search', '')), 0, 100);
+        $query = $request->query('search');
+        $search = is_string($query) ? mb_substr(trim($query), 0, 100) : '';
         $allProfiles = $this->profiles();
         $topChampions = $allProfiles
             ->filter(fn (array $profile): bool => $profile['medal_count'] > 0)
@@ -68,7 +69,15 @@ class PublicAthleteController extends Controller
 
     public function show(Athlete $athlete): Response
     {
-        $peers = $this->peersQuery($athlete)->get();
+        $peers = $this->peersQuery($athlete)->with([
+            'contingent:id,user_id,name,city',
+            'matchCategoryEntries:id,event_id,athlete_id,event_match_category_id',
+            'matchCategoryEntries.event:id,name,slug,start_date',
+            'matchCategoryEntries.matchCategory:id,name,type',
+            'tournamentResults:id,event_id,event_match_category_id,athlete_id,rank,match_category',
+            'tournamentResults.event:id,name,slug,start_date',
+            'tournamentResults.matchCategory:id,name,type',
+        ])->get();
 
         abort_if($peers->isEmpty(), 404);
 
@@ -81,7 +90,7 @@ class PublicAthleteController extends Controller
     {
         $photoOwner = $this->peersQuery($athlete)
             ->whereNotNull('profile_photo_path')
-            ->get()
+            ->select('id', 'profile_photo_path')->get()
             ->first(fn (Athlete $candidate): bool => Storage::exists((string) $candidate->profile_photo_path));
 
         abort_unless($photoOwner instanceof Athlete, 404);
@@ -113,6 +122,11 @@ class PublicAthleteController extends Controller
     private function profiles(): Collection
     {
         return $this->athleteQuery()
+            ->with([
+                'contingent:id,user_id,name,city',
+                'matchCategoryEntries:id,event_id,athlete_id',
+                'tournamentResults:id,event_id,athlete_id,rank',
+            ])
             ->get()
             ->groupBy(fn (Athlete $athlete): string => $this->identityKey($athlete))
             ->map(fn (Collection $athletes): array => $this->profile($athletes))
@@ -126,16 +140,7 @@ class PublicAthleteController extends Controller
                 'id', 'contingent_id', 'name', 'nik', 'kenshi_number', 'gender',
                 'birth_date', 'dojo_name', 'kyu_dan', 'profile_photo_path',
             ])
-            ->whereHas('contingent')
-            ->with([
-                'contingent:id,user_id,event_id,name,city',
-                'matchCategoryEntries:id,event_id,athlete_id,event_match_category_id',
-                'matchCategoryEntries.event:id,name,slug,start_date,end_date',
-                'matchCategoryEntries.matchCategory:id,name,type',
-                'tournamentResults:id,event_id,event_match_category_id,athlete_id,rank,match_category',
-                'tournamentResults.event:id,name,slug,start_date,end_date',
-                'tournamentResults.matchCategory:id,name,type',
-            ]);
+            ->whereHas('contingent');
     }
 
     private function identityKey(Athlete $athlete): string
@@ -167,6 +172,32 @@ class PublicAthleteController extends Controller
         $entries = $athletes->flatMap(fn (Athlete $athlete) => $athlete->matchCategoryEntries);
         $results = $athletes->flatMap(fn (Athlete $athlete) => $athlete->tournamentResults);
 
+        $rankCounts = $results->countBy(fn (TournamentResult $result): int => $result->rank->value);
+        $card = [
+            'id' => $representative->id,
+            'name' => $representative->name,
+            'kenshi_number' => $representative->kenshi_number,
+            'gender' => $representative->gender,
+            'age' => $representative->birth_date?->age,
+            'dojo_name' => $representative->dojo_name,
+            'kyu_dan' => $representative->kyu_dan,
+            'contingent' => $representative->contingent?->name,
+            'city' => $representative->contingent?->city,
+            'photo_url' => filled($representative->profile_photo_path)
+                ? route('athletes.photo', $representative)
+                : null,
+            'show_url' => route('athletes.show', $representative),
+            'participation_count' => $entries->pluck('event_id')->merge($results->pluck('event_id'))->filter()->unique()->count(),
+            'medal_count' => $results->count(),
+            'gold_count' => (int) ($rankCounts[1] ?? 0),
+            'silver_count' => (int) ($rankCounts[2] ?? 0),
+            'bronze_count' => (int) (($rankCounts[3] ?? 0) + ($rankCounts[4] ?? 0)),
+        ];
+
+        if (! $includeMatchHistory) {
+            return $card;
+        }
+
         $history = $entries
             ->map(fn (AthleteMatchCategoryEntry $entry): array => [
                 'event_id' => $entry->event_id,
@@ -196,10 +227,7 @@ class PublicAthleteController extends Controller
             ->sortByDesc('date')
             ->values();
 
-        $rankCounts = $results->countBy(fn (TournamentResult $result): int => $result->rank->value);
-        $matchHistory = $includeMatchHistory
-            ? $this->randoriMatchHistory($entries->pluck('id'))
-            : collect();
+        $matchHistory = $this->randoriMatchHistory($entries->pluck('id'));
         $playedCount = $matchHistory->count();
         $winsCount = $matchHistory->where('result', 'win')->count();
         $resultYears = $results->groupBy(fn (TournamentResult $result): ?int => $result->event?->start_date?->year);
@@ -230,24 +258,7 @@ class PublicAthleteController extends Controller
             ->values();
 
         return [
-            'id' => $representative->id,
-            'name' => $representative->name,
-            'kenshi_number' => $representative->kenshi_number,
-            'gender' => $representative->gender,
-            'age' => $representative->birth_date?->age,
-            'dojo_name' => $representative->dojo_name,
-            'kyu_dan' => $representative->kyu_dan,
-            'contingent' => $representative->contingent?->name,
-            'city' => $representative->contingent?->city,
-            'photo_url' => filled($representative->profile_photo_path)
-                ? route('athletes.photo', $representative)
-                : null,
-            'show_url' => route('athletes.show', $representative),
-            'participation_count' => $history->pluck('event_id')->filter()->unique()->count(),
-            'medal_count' => $results->count(),
-            'gold_count' => (int) ($rankCounts[1] ?? 0),
-            'silver_count' => (int) ($rankCounts[2] ?? 0),
-            'bronze_count' => (int) (($rankCounts[3] ?? 0) + ($rankCounts[4] ?? 0)),
+            ...$card,
             'played_count' => $playedCount,
             'wins_count' => $winsCount,
             'win_rate' => $playedCount > 0 ? round(($winsCount / $playedCount) * 100, 1) : 0,

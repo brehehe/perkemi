@@ -28,7 +28,7 @@ class VerifyEmbuResult
                 ->whereKey($match->id)
                 ->lockForUpdate()
                 ->firstOrFail();
-            $lockedMatch->loadMissing('matchCategory:id,name,type');
+            $lockedMatch->loadMissing(['matchCategory:id,name,type,event_age_category_id,embu_composition_count', 'matchCategory.ageCategory:id,min_age,max_age,name']);
 
             abort_unless($lockedMatch->matchCategory?->type === 'embu', 404);
 
@@ -54,16 +54,18 @@ class VerifyEmbuResult
             $judgeScores = EmbuJudgeScore::query()
                 ->whereBelongsTo($lockedMatch)
                 ->where('tiebreak_round', 0)
+                ->where('judge_number', '<=', $event->embuScoringPanelSize())
                 ->orderBy('judge_number')
                 ->lockForUpdate()
                 ->get();
+            $requiredAspects = $lockedMatch->embuScoringAspectCount();
             $completedJudgeScores = $judgeScores
-                ->filter(fn (EmbuJudgeScore $score): bool => $score->completed_items === 10)
+                ->filter(fn (EmbuJudgeScore $score): bool => $score->completed_items >= $requiredAspects)
                 ->values();
 
             if ($completedJudgeScores->isEmpty()) {
                 throw ValidationException::withMessages([
-                    'result' => 'Nilai belum dapat disimpan. Minimal satu Wasit harus mengisi 10 aspek secara lengkap.',
+                    'result' => "Nilai belum dapat disimpan. Minimal satu Wasit harus mengisi {$requiredAspects} aspek secara lengkap.",
                 ]);
             }
 
@@ -79,6 +81,8 @@ class VerifyEmbuResult
                 $durationSeconds,
                 (string) $lockedMatch->matchCategory->name,
                 violationPenalty: $penaltyState['points'],
+                event: $event,
+                minAge: $lockedMatch->matchCategory?->ageCategory?->min_age,
             );
 
             $score = $existingScore ?? new EmbuScore([

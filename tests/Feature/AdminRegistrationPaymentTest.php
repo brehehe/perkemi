@@ -8,6 +8,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
@@ -52,6 +53,14 @@ test('tenant staff can submit and verify a payment using an event payment method
     ]);
 
     $this->actingAs($user)
+        ->get('http://kejurda-pembayaran-2026.localhost/admin/pendaftaran/registrasi')
+        ->assertInertia(fn (Assert $page) => $page
+            ->missing('paymentMethods')
+            ->reloadOnly('paymentMethods', fn (Assert $methods) => $methods
+                ->has('paymentMethods', 1)
+                ->where('paymentMethods.0.id', $paymentMethod->id)));
+
+    $this->actingAs($user)
         ->post("http://kejurda-pembayaran-2026.localhost/admin/pendaftaran/registrasi/{$registration->id}/payment", [
             'payment_method_id' => $paymentMethod->id,
             'payment_amount' => 500000,
@@ -66,7 +75,7 @@ test('tenant staff can submit and verify a payment using an event payment method
     expect($registration->payment_status->value)->toBe('submitted');
     expect($registration->payment_method_id)->toBe($paymentMethod->id);
     expect($registration->payment_reference)->toBe('TRX-KEJURDA-001');
-    Storage::disk('local')->assertExists($registration->payment_proof_path);
+    Storage::disk('public')->assertExists($registration->payment_proof_path);
 
     $this->actingAs($user)
         ->post("http://kejurda-pembayaran-2026.localhost/admin/pendaftaran/registrasi/{$registration->id}/payment/verify")
@@ -181,6 +190,13 @@ test('free event registration rejects payment submission because no payment is r
     ]);
 
     $this->actingAs($user)
+        ->get('http://festival-gratis-2026.localhost/admin/pendaftaran/registrasi')
+        ->assertInertia(fn (Assert $page) => $page
+            ->missing('paymentMethods')
+            ->reloadOnly('paymentMethods', fn (Assert $methods) => $methods
+                ->has('paymentMethods', 0)));
+
+    $this->actingAs($user)
         ->from('http://festival-gratis-2026.localhost/admin/pendaftaran/registrasi')
         ->post("http://festival-gratis-2026.localhost/admin/pendaftaran/registrasi/{$registration->id}/payment", [
             'payment_method_id' => $paymentMethod->id,
@@ -230,7 +246,7 @@ test('tenant cannot download payment proof from another event registration', fun
         'registration_number' => 'REG-PAYMENT-003',
         'payment_proof_path' => 'registration-payments/bukti-event-lain.pdf',
     ]);
-    Storage::disk('local')->put($otherRegistration->payment_proof_path, 'bukti event lain');
+    Storage::disk('public')->put($otherRegistration->payment_proof_path, 'bukti event lain');
 
     $this->actingAs($user)
         ->get("http://kejurda-bukti-bayar-2026.localhost/admin/pendaftaran/registrasi/{$otherRegistration->id}/payment-proof")

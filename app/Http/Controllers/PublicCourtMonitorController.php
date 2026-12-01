@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Models\Event;
 use App\Models\EventCourt;
-use App\Models\TournamentMatch;
 use App\Services\CourtMonitorDataService;
 use App\Services\Panitera\PaniteraTimerState;
 use Illuminate\Http\JsonResponse;
@@ -23,6 +22,7 @@ class PublicCourtMonitorController extends Controller
         string $slug,
         string $eventCourt,
         CourtMonitorDataService $monitorService,
+        PaniteraTimerState $timerState,
     ): Response {
         $event = Event::query()->where('slug', $slug)->firstOrFail();
         $court = $this->resolveCourt($event, $eventCourt);
@@ -35,6 +35,7 @@ class PublicCourtMonitorController extends Controller
             'court' => $court->only(['id', 'name', 'location']),
             'mode' => $mode,
             'monitor' => $monitorService->monitorData($event, $court),
+            'spectatorTimerChannel' => $timerState->isSpectatorEvent($event) ? "court-timer.{$event->id}.{$court->id}" : null,
             'timerStateUrl' => route('event.public.court.monitor.timer', [
                 'slug' => $event->slug,
                 'eventCourt' => $court->id,
@@ -67,18 +68,10 @@ class PublicCourtMonitorController extends Controller
         PaniteraTimerState $timerState,
     ): JsonResponse {
         $observedAt = now()->getTimestampMs();
-        $event = Event::query()->where('slug', $slug)->firstOrFail();
+        $event = Event::query()->where('slug', $slug)->firstOrFail(['id']);
         $court = $this->resolveCourt($event, $eventCourt);
 
-        $match = TournamentMatch::query()
-            ->whereBelongsTo($event)
-            ->whereBelongsTo($court, 'court')
-            ->where('is_bye', false)
-            ->whereIn('status', ['ready', 'in_progress'])
-            ->with('matchCategory:id,name,type')
-            ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
-            ->orderByDesc('called_at')
-            ->first();
+        $match = $timerState->courtMatch($event, $court);
 
         return $timerState->response($request, $match, $event->id, $court->id, $observedAt);
     }

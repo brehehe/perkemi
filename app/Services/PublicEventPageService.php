@@ -20,31 +20,6 @@ class PublicEventPageService
 {
     public function __construct(private ParticipantEligibilityService $eligibility) {}
 
-    public function load(Event $event): Event
-    {
-        return $event->load([
-            'ageCategories' => fn ($query) => $query->where('is_active', true)->orderBy('order'),
-            'courts' => fn ($query) => $query->where('is_active', true)
-                ->with([
-                    'tournamentMatches' => fn ($mq) => $mq->where('is_bye', false)
-                        ->whereIn('status', ['ready', 'in_progress'])
-                        ->with([
-                            'matchCategory:id,name,type',
-                            'randoriScore',
-                            'embuScores',
-                        ])
-                        ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
-                        ->orderBy('match_sequence'),
-                ])
-                ->orderBy('order'),
-            'matchCategories' => fn ($query) => $query->where('is_active', true)->orderBy('order'),
-            'rundowns' => fn ($query) => $query->orderBy('date')->orderBy('order'),
-            'paymentMethods' => fn ($query) => $query->where('is_active', true)->orderBy('order'),
-            'referees' => fn ($query) => $query->where('referees.is_active', true)->orderBy('referees.name'),
-            'contingents' => fn ($query) => $query->withCount('athletes')->orderBy('name'),
-        ])->loadCount(['contingents', 'registrations']);
-    }
-
     /**
      * @return array<string, mixed>
      */
@@ -54,46 +29,52 @@ class PublicEventPageService
         bool $isHomepage = false,
         bool $canAccessDashboard = false,
     ): array {
-        $this->load($event);
-
         return [
-            'event' => [
-                'id' => $event->id,
-                'name' => $event->name,
-                'slug' => $event->slug,
-                'edition' => $event->edition,
-                'description' => $event->description,
-                'venue' => $event->venue,
-                'city' => $event->city,
-                'province' => $event->province,
-                'start_date' => $event->start_date?->format('Y-m-d'),
-                'end_date' => $event->end_date?->format('Y-m-d'),
-                'start_date_formatted' => $event->start_date?->translatedFormat('d F Y'),
-                'end_date_formatted' => $event->end_date?->translatedFormat('d F Y'),
-                'dates_formatted' => $event->start_date?->translatedFormat('d M').' - '.$event->end_date?->translatedFormat('d M Y'),
-                'registration_start' => $event->registration_start?->format('Y-m-d'),
-                'registration_end' => $event->registration_end?->format('Y-m-d'),
-                'registration_start_formatted' => $event->registration_start?->translatedFormat('d F Y'),
-                'registration_end_formatted' => $event->registration_end?->translatedFormat('d F Y'),
-                'is_paid' => (bool) $event->is_paid,
-                'fee_per_athlete' => (float) $event->fee_per_athlete,
-                'fee_per_athlete_formatted' => 'Rp '.number_format((float) $event->fee_per_athlete, 0, ',', '.'),
-                'fee_per_contingent' => (float) $event->fee_per_contingent,
-                'fee_per_contingent_formatted' => 'Rp '.number_format((float) $event->fee_per_contingent, 0, ',', '.'),
-                'max_match_categories_per_athlete' => (int) $event->max_match_categories_per_athlete,
-                'participant_requirements' => $this->eligibility->summary($event),
-                'status' => $event->status instanceof \BackedEnum ? $event->status->value : (string) $event->status,
-                'is_active' => (bool) $event->is_active,
-                'organizer' => $event->organizer,
-                'contact_person' => $event->contact_person,
-                'contact_phone' => $event->contact_phone,
-                'rules_doc' => $event->rules_doc,
-                'cover_image_url' => $event->coverImageUrl(),
-                'google_maps_url' => 'https://www.google.com/maps/search/?api=1&query='.urlencode(implode(', ', array_filter([$event->venue, $event->city, $event->province]))),
-                'contingents_count' => (int) $event->contingents_count,
-                'registrations_count' => (int) $event->registrations_count,
-            ],
-            'ageCategories' => $event->ageCategories->map(fn (EventAgeCategory $category) => [
+            'event' => function () use ($event): array {
+                $event->loadCount(['contingents', 'registrations']);
+
+                return [
+                    'id' => $event->id,
+                    'name' => $event->name,
+                    'slug' => $event->slug,
+                    'edition' => $event->edition,
+                    'description' => $event->description,
+                    'venue' => $event->venue,
+                    'city' => $event->city,
+                    'province' => $event->province,
+                    'start_date' => $event->start_date?->format('Y-m-d'),
+                    'end_date' => $event->end_date?->format('Y-m-d'),
+                    'start_date_formatted' => $event->start_date?->translatedFormat('d F Y'),
+                    'end_date_formatted' => $event->end_date?->translatedFormat('d F Y'),
+                    'dates_formatted' => $event->start_date?->translatedFormat('d M').' - '.$event->end_date?->translatedFormat('d M Y'),
+                    'registration_start' => $event->registration_start?->format('Y-m-d'),
+                    'registration_end' => $event->registration_end?->format('Y-m-d'),
+                    'registration_start_formatted' => $event->registration_start?->translatedFormat('d F Y'),
+                    'registration_end_formatted' => $event->registration_end?->translatedFormat('d F Y'),
+                    'is_paid' => (bool) $event->is_paid,
+                    'fee_per_athlete' => (float) $event->fee_per_athlete,
+                    'fee_per_athlete_formatted' => 'Rp '.number_format((float) $event->fee_per_athlete, 0, ',', '.'),
+                    'fee_per_contingent' => (float) $event->fee_per_contingent,
+                    'fee_per_contingent_formatted' => 'Rp '.number_format((float) $event->fee_per_contingent, 0, ',', '.'),
+                    'competition_mode' => $event->competition_mode ?? Event::CompetitionModeStandard,
+                    'is_festival_mode' => $event->isFestivalMode(),
+                    'time_rules' => $event->getTimeRules(),
+                    'penalties_and_fines' => $event->getPenaltiesAndFines(),
+                    'max_match_categories_per_athlete' => (int) $event->max_match_categories_per_athlete,
+                    'participant_requirements' => $this->eligibility->summary($event),
+                    'status' => $event->status instanceof \BackedEnum ? $event->status->value : (string) $event->status,
+                    'is_active' => (bool) $event->is_active,
+                    'organizer' => $event->organizer,
+                    'contact_person' => $event->contact_person,
+                    'contact_phone' => $event->contact_phone,
+                    'rules_doc' => $event->rules_doc,
+                    'cover_image_url' => $event->coverImageUrl(),
+                    'google_maps_url' => 'https://www.google.com/maps/search/?api=1&query='.urlencode(implode(', ', array_filter([$event->venue, $event->city, $event->province]))),
+                    'contingents_count' => (int) $event->contingents_count,
+                    'registrations_count' => (int) $event->registrations_count,
+                ];
+            },
+            'ageCategories' => fn () => $event->ageCategories()->where('is_active', true)->orderBy('order')->get()->map(fn (EventAgeCategory $category) => [
                 'id' => $category->id,
                 'name' => $category->name,
                 'min_age' => $category->min_age,
@@ -105,7 +86,7 @@ class PublicEventPageService
                 'fee_formatted' => $event->is_paid ? 'Rp '.number_format((float) $category->fee, 0, ',', '.') : 'Gratis',
                 'description' => $this->eligibility->enabled($event) ? null : $category->description,
             ]),
-            'courts' => $event->courts->map(function (EventCourt $court) use ($event) {
+            'courts' => fn () => $this->publicCourts($event)->map(function (EventCourt $court) use ($event) {
                 $activeMatch = $court->tournamentMatches->first();
                 $nextMatch = $court->tournamentMatches->skip(1)->first();
                 $monitorUrl = route('event.public.court.monitor', ['slug' => $event->slug, 'eventCourt' => $court->id]);
@@ -174,7 +155,7 @@ class PublicEventPageService
                     'next_match' => $nextMatchData,
                 ];
             }),
-            'matchCategories' => $event->matchCategories->map(fn (EventMatchCategory $category) => [
+            'matchCategories' => fn () => $event->matchCategories()->where('is_active', true)->orderBy('order')->get()->map(fn (EventMatchCategory $category) => [
                 'id' => $category->id,
                 'age_category_id' => $category->age_category_id,
                 'name' => $category->name,
@@ -187,7 +168,7 @@ class PublicEventPageService
                 'min_kyu' => $category->min_kyu,
                 'max_kyu' => $category->max_kyu,
             ]),
-            'rundowns' => $event->rundowns->map(fn (Rundown $rundown) => [
+            'rundowns' => fn () => $event->rundowns()->orderBy('date')->orderBy('order')->get()->map(fn (Rundown $rundown) => [
                 'id' => $rundown->id,
                 'date_formatted' => $rundown->date?->translatedFormat('d M Y, H:i').' WIB',
                 'date_only' => $rundown->date?->format('Y-m-d'),
@@ -197,7 +178,7 @@ class PublicEventPageService
                 'type' => $rundown->type,
                 'description' => $rundown->description,
             ]),
-            'paymentMethods' => $event->paymentMethods->map(fn (PaymentMethod $paymentMethod) => [
+            'paymentMethods' => fn () => $event->paymentMethods()->where('is_active', true)->orderBy('order')->get()->map(fn (PaymentMethod $paymentMethod) => [
                 'id' => $paymentMethod->id,
                 'name' => $paymentMethod->name,
                 'type' => $paymentMethod->type,
@@ -206,7 +187,7 @@ class PublicEventPageService
                 'account_number' => $paymentMethod->account_number,
                 'instructions' => $paymentMethod->instructions,
             ]),
-            'referees' => $event->referees->map(fn (Referee $referee): array => [
+            'referees' => fn () => $event->referees()->where('referees.is_active', true)->orderBy('referees.name')->get()->map(fn (Referee $referee): array => [
                 'id' => $referee->id,
                 'name' => $referee->name,
                 'role' => match ($referee->pivot->role) {
@@ -220,11 +201,11 @@ class PublicEventPageService
                 'region' => $referee->region,
                 'photo_url' => $referee->profilePhotoUrl(),
             ])->values(),
-            'matchSchedule' => $this->matchSchedule($event),
-            'championGroups' => $this->championGroups($event),
-            'embuScores' => $this->embuScores($event),
-            'randoriBrackets' => $this->randoriBrackets($event),
-            'contingents' => $event->contingents->map(fn ($contingent) => [
+            'matchSchedule' => fn () => $this->matchSchedule($event),
+            'championGroups' => fn () => $this->championGroups($event),
+            'embuScores' => fn () => $this->embuScores($event),
+            'randoriBrackets' => fn () => $this->randoriBrackets($event),
+            'contingents' => fn () => $event->contingents()->withCount('athletes')->orderBy('name')->get()->map(fn ($contingent) => [
                 'id' => $contingent->id,
                 'name' => $contingent->name,
                 'city' => $contingent->city,
@@ -236,6 +217,36 @@ class PublicEventPageService
             'canAccessDashboard' => $canAccessDashboard,
             'isHomepage' => $isHomepage,
         ];
+    }
+
+    /** @return Collection<int, EventCourt> */
+    private function publicCourts(Event $event): Collection
+    {
+        return $event->courts()->where('is_active', true)->with([
+            'tournamentMatches' => fn ($query) => $query
+                ->select([
+                    'id', 'event_court_id', 'event_match_category_id', 'status', 'match_sequence', 'round_label',
+                    'participant_label', 'red_label', 'blue_label', 'red_entry_id', 'blue_entry_id', 'metadata',
+                ])
+                ->whereBelongsTo($event)
+                ->where('is_bye', false)
+                ->whereIn('status', ['ready', 'in_progress'])
+                ->with([
+                    'matchCategory:id,name,type',
+                    'randoriScore',
+                    'embuScores',
+                    'redEntry:id,athlete_id',
+                    'redEntry.athlete:id,contingent_id',
+                    'redEntry.athlete.contingent:id,name',
+                    'blueEntry:id,athlete_id',
+                    'blueEntry.athlete:id,contingent_id',
+                    'blueEntry.athlete.contingent:id,name',
+                ])
+                ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
+                ->orderBy('match_sequence')
+                ->orderBy('id')
+                ->limit(2),
+        ])->orderBy('order')->get(['id', 'name', 'location', 'description']);
     }
 
     /** @return Collection<int, array<string, mixed>> */
@@ -345,6 +356,7 @@ class PublicEventPageService
             ->with([
                 'matchCategory:id,name,type',
                 'matches' => fn ($query) => $query
+                    ->whereBelongsTo($event)
                     ->with([
                         'randoriScore',
                         'court:id,name',
@@ -354,12 +366,6 @@ class PublicEventPageService
                     ->orderBy('match_sequence'),
             ])
             ->get();
-
-        foreach ($drawings as $drawing) {
-            if ($drawing->matchCategory) {
-                app(TournamentDrawingGenerator::class)->syncCategoryByes($drawing->matchCategory);
-            }
-        }
 
         return $drawings
             ->map(fn (TournamentDrawing $drawing): array => [

@@ -1,3 +1,5 @@
+import Skeleton from '@/Components/UI/Feedback/Skeleton';
+import usePaniteraVisit from './Partials/usePaniteraVisit';
 import Badge from '@/Components/UI/Elements/Badge';
 import Button from '@/Components/UI/Elements/Button';
 import AlertConfirm from '@/Components/UI/Feedback/AlertConfirm';
@@ -703,15 +705,14 @@ export default function ChampionResults({
         }));
     }, [filteredCategories]);
 
+    const { visit: visitCategory, pending: categoryPending, failed: categoryFailed } = usePaniteraVisit();
+
     const changeCategory = (value) => {
-        router.get('/admin/panitera/scoring/champions', {
+        visitCategory('/admin/panitera/scoring/champions', {
             event_id: activeEvent.id,
             category: value,
             type: typeFilter,
-        }, {
-            preserveState: false,
-            preserveScroll: true,
-        });
+        }, { only: ['selectedCategory', 'championship', 'matches', 'embuData', 'filters'] });
     };
 
     // Navigasi nomor sebelumnya & berikutnya
@@ -739,8 +740,8 @@ export default function ChampionResults({
             <Head title="Hasil Juara | Smart Perkemi" />
             <div className="space-y-5">
                 <PaniteraHeader
-                    title="Hasil Juara per Nomor Pertandingan"
-                    description="Pantau dan tetapkan pemenang medali per nomor pertandingan secara berurutan dan tertib."
+                    compact
+                    title="Podium Panitera"
                     activeEvent={activeEvent}
                     events={events}
                     path="/admin/panitera/scoring/champions"
@@ -894,7 +895,13 @@ export default function ChampionResults({
                 </section>
 
                 {/* KONTEN UTAMA: BERDASARKAN MODE TAMPILAN */}
-                {viewMode === 'single' ? (
+                {categoryFailed && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">Nomor belum dapat dimuat. Pilih nomor lagi untuk mencoba ulang.</p>}
+                {categoryPending ? (
+                    <div role="status" aria-label="Memuat podium" aria-busy="true" className="space-y-3">
+                        <Skeleton className="h-12 motion-reduce:animate-none" />
+                        <Skeleton className="h-48 motion-reduce:animate-none" />
+                    </div>
+                ) : viewMode === 'single' ? (
                     /* ══════════════════════════════════════════════════════════
                        MODE 1: FOKUS 1 NOMOR PERTANDINGAN (1 PER 1)
                        ══════════════════════════════════════════════════════════ */

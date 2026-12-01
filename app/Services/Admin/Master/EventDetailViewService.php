@@ -20,38 +20,50 @@ use App\Models\Rundown;
 use App\Models\TournamentResult;
 use App\Models\User;
 use App\Models\WeightClass;
+use App\Services\Admin\DashboardEventAccessService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class EventDetailViewService
 {
+    private const Tabs = [
+        'info', 'dates', 'fees', 'festival_rules', 'participant_rules', 'age_categories',
+        'matches', 'courts', 'rundown', 'clerks', 'arbitration', 'officials_roster',
+        'field_coordinators', 'referees', 'sync', 'tournament', 'all',
+    ];
+
+    public function __construct(private DashboardEventAccessService $eventAccess) {}
+
     /**
      * Resolve the target event based on tenant context, route parameter, or request parameters.
      */
     public function resolveEvent(Request $request, ?Event $event = null): ?Event
     {
         $tenantEvent = $request->attributes->get('tenantEvent');
+        $requestedEventId = $request->input('event_id');
+        abort_unless($requestedEventId === null || is_string($requestedEventId), 404, 'Event tidak ditemukan.');
+
+        $requestedEventId = trim((string) $requestedEventId);
+        $requestedEventId = $requestedEventId === 'all' ? '' : $requestedEventId;
+        abort_unless($requestedEventId === '' || Str::isUuid($requestedEventId), 404, 'Event tidak ditemukan.');
 
         if ($tenantEvent instanceof Event) {
+            abort_if($requestedEventId !== '' && $requestedEventId !== $tenantEvent->id, 404);
+
             return $tenantEvent;
         }
 
-        if (! $event || ! $event->exists) {
-            $requestedEventId = $request->input('event_id');
-            abort_unless($requestedEventId === null || is_string($requestedEventId), 404, 'Event tidak ditemukan.');
-
-            $requestedEventId = trim((string) $requestedEventId);
-            $requestedEventId = $requestedEventId === 'all' ? '' : $requestedEventId;
-            abort_unless($requestedEventId === '' || Str::isUuid($requestedEventId), 404, 'Event tidak ditemukan.');
-
-            return ($requestedEventId !== '' ? Event::query()->find($requestedEventId) : null)
-                ?? Event::where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
-                ?? Event::orderByDesc('start_date')->orderByDesc('id')->first()
-                ?? Event::first();
+        $events = $this->eventAccess->queryFor($request->user());
+        if ($event?->exists) {
+            return $events->findOrFail($event->id);
+        }
+        if ($requestedEventId !== '') {
+            return $events->findOrFail($requestedEventId);
         }
 
-        return $event;
+        return (clone $events)->where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
+            ?? $events->orderByDesc('start_date')->orderByDesc('id')->first();
     }
 
     /**
@@ -62,8 +74,12 @@ class EventDetailViewService
     public function build(Request $request, Event $event): array
     {
         $tenantEvent = $request->attributes->get('tenantEvent');
-        $tab = $request->input('tab');
-        $isAll = empty($tab) || $tab === 'all';
+        $requestedTab = $request->input('tab');
+        if ($requestedTab === null && $request->routeIs('admin.master.event.detail')) {
+            $requestedTab = 'all';
+        }
+        $tab = in_array($requestedTab, self::Tabs, true) ? $requestedTab : 'info';
+        $isAll = $tab === 'all';
 
         // Define which domain data is required for the requested tab
         $needsAgeCategories = $isAll || in_array($tab, ['age_categories', 'matches']);
@@ -118,29 +134,28 @@ class EventDetailViewService
             $event->loadMissing($relationsToLoad);
         }
 
-        // List of all events for the quick switcher
-        $allEventsQuery = Event::query()
-            ->select('id', 'name', 'edition', 'city', 'is_active', 'status', 'start_date', 'end_date')
-            ->orderByDesc('is_active')
-            ->orderByDesc('start_date')
-            ->orderByDesc('id');
+        $allEvents = function () use ($request, $tenantEvent) {
+            $allEventsQuery = $tenantEvent instanceof Event
+                ? Event::query()->whereKey($tenantEvent)
+                : $this->eventAccess->queryFor($request->user());
 
-        if ($tenantEvent instanceof Event) {
-            $allEventsQuery->whereKey($tenantEvent);
-        }
-
-        $allEvents = $allEventsQuery
-            ->get()
-            ->map(fn (Event $e) => [
-                'id' => $e->id,
-                'name' => $e->name,
-                'edition' => $e->edition,
-                'city' => $e->city,
-                'is_active' => (bool) $e->is_active,
-                'status' => $e->status instanceof \BackedEnum ? $e->status->value : (string) $e->status,
-                'status_label' => $e->status instanceof EventStatus ? $e->status->label() : (string) $e->status,
-                'dates' => $e->start_date?->format('d/m/Y').' - '.$e->end_date?->format('d/m/Y'),
-            ]);
+            return $allEventsQuery
+                ->select('id', 'name', 'edition', 'city', 'is_active', 'status', 'start_date', 'end_date')
+                ->orderByDesc('is_active')
+                ->orderByDesc('start_date')
+                ->orderByDesc('id')
+                ->get()
+                ->map(fn (Event $e) => [
+                    'id' => $e->id,
+                    'name' => $e->name,
+                    'edition' => $e->edition,
+                    'city' => $e->city,
+                    'is_active' => (bool) $e->is_active,
+                    'status' => $e->status instanceof \BackedEnum ? $e->status->value : (string) $e->status,
+                    'status_label' => $e->status instanceof EventStatus ? $e->status->label() : (string) $e->status,
+                    'dates' => $e->start_date?->format('d/m/Y').' - '.$e->end_date?->format('d/m/Y'),
+                ]);
+        };
 
         $kyus = $needsKyusWeightClasses
             ? Kyu::query()
@@ -371,41 +386,39 @@ class EventDetailViewService
             ])
             : collect();
 
-        // Fast indexed counts for KPI cards and tab badges
-        $counts = [
-            'age_categories' => $event->relationLoaded('ageCategories') ? $event->ageCategories->count() : $event->ageCategories()->count(),
-            'courts' => $event->relationLoaded('courts') ? $event->courts->count() : $event->courts()->count(),
-            'match_categories' => $event->relationLoaded('matchCategories') ? $event->matchCategories->count() : $event->matchCategories()->count(),
-            'rundowns' => $event->relationLoaded('rundowns') ? $event->rundowns->count() : $event->rundowns()->count(),
-            'referees' => $event->relationLoaded('referees') ? $event->referees->count() : $event->referees()->count(),
-            'clerks' => $event->relationLoaded('clerks') ? $event->clerks->count() : $event->clerks()->count(),
-            'field_coordinators' => $event->relationLoaded('fieldCoordinators') ? $event->fieldCoordinators->count() : $event->fieldCoordinators()->count(),
-            'arbitrators' => $event->relationLoaded('arbitrators') ? $event->arbitrators->count() : $event->arbitrators()->count(),
-            'arbitration' => $event->relationLoaded('arbitrators') ? $event->arbitrators->count() : $event->arbitrators()->count(),
-            'techniques' => DB::table('embu_team_techniques')->where('event_id', $event->id)->distinct('technique_id')->count('technique_id'),
-            'referee_check_in_codes' => DB::table('referee_check_in_codes')->where('event_id', $event->id)->count(),
-            'users' => $event->relationLoaded('users') ? $event->users->count() : $event->users()->count(),
-        ];
+        $counts = fn () => once(fn () => $this->counts($event));
 
-        // Heavy arbitration queries: ONLY run when on officials_roster tab or full load
-        $arbitrationSummary = $needsArbitrationRoster ? [
-            'referees_count' => $eventReferees->count(),
-            'total_matches' => $event->tournamentMatches()->count(),
-            'completed_matches' => $event->tournamentMatches()->where('status', 'completed')->count(),
-            'attendance_count' => RefereeAttendance::whereBelongsTo($event)->count(),
-            'embu_scores_count' => EmbuJudgeScore::whereBelongsTo($event)->count(),
-            'randori_scores_count' => RandoriScore::whereBelongsTo($event)->count(),
-            'total_scores_count' => EmbuJudgeScore::whereBelongsTo($event)->count() + RandoriScore::whereBelongsTo($event)->count(),
-            'champions_count' => TournamentResult::whereBelongsTo($event)->count(),
-        ] : [];
+        $arbitrationSummary = function () use ($needsArbitrationRoster, $event, $eventReferees): array {
+            if (! $needsArbitrationRoster) {
+                return [];
+            }
 
-        $arbitrationAttendances = $needsArbitrationRoster ? RefereeAttendance::query()
+            $matches = $event->tournamentMatches()
+                ->selectRaw('count(*) as total, sum(case when status = ? then 1 else 0 end) as completed', ['completed'])
+                ->first();
+            $embuCount = EmbuJudgeScore::whereBelongsTo($event)->count();
+            $randoriCount = RandoriScore::whereBelongsTo($event)->count();
+
+            return [
+                'referees_count' => $eventReferees->count(),
+                'total_matches' => (int) $matches->total,
+                'completed_matches' => (int) $matches->completed,
+                'attendance_count' => RefereeAttendance::whereBelongsTo($event)->count(),
+                'embu_scores_count' => $embuCount,
+                'randori_scores_count' => $randoriCount,
+                'total_scores_count' => $embuCount + $randoriCount,
+                'champions_count' => TournamentResult::whereBelongsTo($event)->count(),
+            ];
+        };
+
+        $arbitrationAttendances = fn () => $needsArbitrationRoster ? RefereeAttendance::query()
             ->whereBelongsTo($event)
             ->with(['referee:id,name,dan_grade,license_number,certification_level,region'])
             ->orderByDesc('attendance_date')
             ->orderByDesc('checked_in_at')
+            ->orderByDesc('id')
             ->take(30)
-            ->get()
+            ->get(['id', 'referee_id', 'attendance_date', 'checked_in_at', 'method', 'is_present', 'notes'])
             ->map(fn (RefereeAttendance $att) => [
                 'id' => $att->id,
                 'referee_name' => $att->referee?->name ?? 'Wasit #'.$att->referee_id,
@@ -420,7 +433,7 @@ class EventDetailViewService
                 'notes' => $att->notes,
             ]) : [];
 
-        $arbitrationScores = $needsArbitrationRoster ? EmbuJudgeScore::query()
+        $arbitrationScores = fn () => $needsArbitrationRoster ? EmbuJudgeScore::query()
             ->whereBelongsTo($event)
             ->with([
                 'referee:id,name',
@@ -429,8 +442,9 @@ class EventDetailViewService
                 'tournamentMatch.court:id,name',
             ])
             ->latest()
+            ->orderByDesc('id')
             ->take(20)
-            ->get()
+            ->get(['id', 'referee_id', 'tournament_match_id', 'judge_number', 'technique_subtotal', 'expression_subtotal', 'violation_penalty', 'total_score', 'signature', 'status', 'updated_at'])
             ->map(fn (EmbuJudgeScore $s) => [
                 'id' => $s->id,
                 'type' => 'EMBU',
@@ -451,7 +465,7 @@ class EventDetailViewService
 
         $arbitrationPersonnel = $needsArbitrationRoster ? $this->buildArbitrationPersonnel($event) : [];
 
-        $arbitrationRoleUsers = $needsArbitrationRoster ? $event->users()
+        $arbitrationRoleUsers = fn () => $needsArbitrationRoster ? $event->users()
             ->whereHas('roles', fn ($q) => $q->where('name', 'Arbitrase'))
             ->with('roles:id,name')
             ->get()
@@ -464,7 +478,7 @@ class EventDetailViewService
                 'avatar_letter' => strtoupper(substr($user->name, 0, 1)),
             ]) : [];
 
-        $tournamentSummary = $needsTournamentSummary ? [
+        $tournamentSummary = fn () => $needsTournamentSummary ? [
             'status' => match (true) {
                 $event->tournamentDrawings()->where('status', 'in_progress')->exists() => 'in_progress',
                 $event->tournamentDrawings()->where('status', 'completed')->exists() => 'completed',
@@ -480,11 +494,12 @@ class EventDetailViewService
             'status' => 'draft',
             'generated_categories' => 0,
             'skipped_categories' => 0,
-            'total_matches' => $counts['match_categories'],
-            'match_sessions' => $counts['rundowns'],
+            'total_matches' => $counts()['match_categories'],
+            'match_sessions' => $counts()['rundowns'],
         ];
 
         return [
+            'activeTab' => $isAll ? 'info' : $tab,
             'event' => [
                 'id' => $event->id,
                 'name' => $event->name,
@@ -514,6 +529,11 @@ class EventDetailViewService
                 'payment_method_ids' => $selectedPaymentMethodIds,
                 'max_match_categories_per_athlete' => (int) $event->max_match_categories_per_athlete,
                 'allow_cross_age_group_embu' => (bool) $event->allow_cross_age_group_embu,
+                'competition_mode' => $event->competition_mode ?? Event::CompetitionModeStandard,
+                'is_festival_mode' => $event->isFestivalMode(),
+                'festival_config' => $event->festival_config,
+                'time_rules' => $event->getTimeRules(),
+                'penalties_and_fines' => $event->getPenaltiesAndFines(),
                 'participant_rules' => $event->participant_rules,
                 'match_duration_minutes' => (int) $event->match_duration_minutes,
                 'minimum_rest_minutes' => (int) $event->minimum_rest_minutes,
@@ -521,6 +541,7 @@ class EventDetailViewService
                 'minimum_contingents_per_category' => (int) $event->minimum_contingents_per_category,
                 'status' => $event->status instanceof \BackedEnum ? $event->status->value : (string) $event->status,
                 'is_active' => (bool) $event->is_active,
+                'status_label' => $event->status instanceof EventStatus ? $event->status->label() : (string) $event->status,
                 'tts_announcer_enabled' => (bool) $event->tts_announcer_enabled,
                 'champion_ranking_system' => $event->champion_ranking_system ?? 'medals',
                 'champion_gold_points' => (int) ($event->champion_gold_points ?? 5),
@@ -572,6 +593,35 @@ class EventDetailViewService
                     'roles' => ['Super Admin'],
                 ],
             ],
+        ];
+    }
+
+    /** @return array<string, int> */
+    private function counts(Event $event): array
+    {
+        $stats = Event::query()->whereKey($event->id)->select('events.id')
+            ->selectSub(DB::table('embu_team_techniques')->where('event_id', $event->id)->selectRaw('count(distinct technique_id)'), 'techniques')
+            ->selectSub(DB::table('referee_check_in_codes')->where('event_id', $event->id)->selectRaw('count(*)'), 'referee_check_in_codes')
+            ->withCount([
+                'ageCategories as age_categories', 'courts as court_total', 'matchCategories as match_categories',
+                'rundowns as rundown_total', 'referees as referee_total', 'clerks as clerk_total',
+                'fieldCoordinators as field_coordinators', 'arbitrators as arbitrator_total', 'users as user_total',
+            ])
+            ->firstOrFail();
+
+        return [
+            'age_categories' => (int) $stats->age_categories,
+            'courts' => (int) $stats->court_total,
+            'match_categories' => (int) $stats->match_categories,
+            'rundowns' => (int) $stats->rundown_total,
+            'referees' => (int) $stats->referee_total,
+            'clerks' => (int) $stats->clerk_total,
+            'field_coordinators' => (int) $stats->field_coordinators,
+            'arbitrators' => (int) $stats->arbitrator_total,
+            'arbitration' => (int) $stats->arbitrator_total,
+            'techniques' => (int) $stats->techniques,
+            'referee_check_in_codes' => (int) $stats->referee_check_in_codes,
+            'users' => (int) $stats->user_total,
         ];
     }
 

@@ -77,7 +77,7 @@ class PaniteraMatchWorkflow
                 ->lockForUpdate()
                 ->first();
             abort_unless($lockedMatch instanceof TournamentMatch, 404);
-            $lockedMatch->loadMissing('matchCategory:id,name,type');
+            $lockedMatch->setRelation('event', $event)->loadMissing('matchCategory:id,name,type');
 
             if (isset($options['expected_timer_version'])
                 && (int) $lockedMatch->timer_version !== $options['expected_timer_version']) {
@@ -120,26 +120,21 @@ class PaniteraMatchWorkflow
                     ->whereIn('status', ['ready', 'in_progress'])
                     ->lockForUpdate()
                     ->get();
-                $this->releaseOtherMatches($courtMatches, $lockedMatch);
+                $this->releaseOtherMatches($courtMatches, $event);
             }
 
             $this->applyAction($lockedMatch, $action, $operatorId, $options);
-            $updatedMatch = $lockedMatch->fresh(['matchCategory', 'court', 'embuScores', 'randoriScore']);
-            abort_unless($updatedMatch instanceof TournamentMatch, 404);
+            $this->timerState->broadcastUpdate($lockedMatch, $action);
 
-            $this->timerState->broadcastUpdate($updatedMatch, $action);
-
-            return $updatedMatch;
+            return $lockedMatch;
         });
     }
 
     /** @param Collection<int, TournamentMatch> $courtMatches */
-    private function releaseOtherMatches($courtMatches, TournamentMatch $currentMatch): void
+    private function releaseOtherMatches($courtMatches, Event $event): void
     {
         $courtMatches
-            ->where('id', '!=', $currentMatch->id)
-            ->filter(fn (TournamentMatch $match): bool => in_array($match->status, ['ready', 'in_progress'], true))
-            ->each(function (TournamentMatch $match): void {
+            ->each(function (TournamentMatch $match) use ($event): void {
                 $match->update([
                     'status' => 'pending',
                     'call_status' => 'waiting',
@@ -151,7 +146,7 @@ class PaniteraMatchWorkflow
                     'timer_elapsed_ms' => 0,
                     'timer_version' => max(0, (int) $match->timer_version) + 1,
                 ]);
-                $this->timerState->broadcastUpdate($match, 'release');
+                $this->timerState->broadcastUpdate($match->setRelation('event', $event), 'release');
             });
     }
 
@@ -177,8 +172,16 @@ class PaniteraMatchWorkflow
         $finishDuration = $action === self::ActionFinish
             ? (int) $attributes['timer_elapsed_seconds']
             : null;
+        if ($finishDuration !== null) {
+            $match->loadMissing('matchCategory.ageCategory:id,min_age');
+        }
         $timePenalty = $finishDuration !== null
-            ? $this->embuScoreCalculator->timePenalty($finishDuration, (string) $match->matchCategory?->name)
+            ? $this->embuScoreCalculator->timePenalty(
+                $finishDuration,
+                (string) $match->matchCategory?->name,
+                $match->event,
+                $match->matchCategory?->ageCategory?->min_age,
+            )
             : null;
         $isDisqualified = $finishDuration !== null
             ? $this->embuScoreCalculator->isDisqualified($finishDuration)
@@ -410,11 +413,14 @@ class PaniteraMatchWorkflow
             return;
         }
 
+        $match->loadMissing(['event', 'matchCategory.ageCategory']);
         $calculation = $this->embuScoreCalculator->calculate(
             $score->judge_scores,
             $durationSeconds,
             (string) $match->matchCategory?->name,
             violationPenalty: (float) $score->violation_penalty,
+            event: $match->event,
+            minAge: $match->matchCategory?->ageCategory?->min_age,
         );
 
         $score->update([

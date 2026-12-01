@@ -96,8 +96,10 @@ test('demo registration seeder fills every event with complete independent data 
     $this->actingAs($admin)->get("/admin/pendaftaran/registrasi?event_id={$firstEvent->id}")
         ->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/Index')
             ->where('activeEvent.id', $firstEvent->id)
-            ->has('registrations.data', 3)
-            ->where('stats.total_registrations', 3));
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 3)
+                ->where('registrationBoard.stats.total_registrations', 3)));
     $this->actingAs($admin)->get('/admin/pendaftaran/verifikasi?'.http_build_query([
         'event_id' => $firstEvent->id, 'search' => 'Demo Arga Pratama',
     ]))->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/Verification')
@@ -152,6 +154,6 @@ test('default seeding links base contingents to the primary event and adds demo 
     expect(Event::count())->toBe(4)
         ->and(Contingent::whereNull('event_id')->count())->toBe(0)
         ->and($primaryEvent->contingents()->where('name', 'Dojo Garuda Sakti Surabaya')->count())->toBe(1)
-        ->and($primaryEvent->contingents()->where('name', 'ilike', 'Demo Dojo %')->count())->toBe(3)
-        ->and(Registration::where('registration_number', 'ilike', 'REG-DEMO-%')->count())->toBe(9);
+        ->and($primaryEvent->contingents()->whereLike('name', 'Demo Dojo %')->count())->toBe(3)
+        ->and(Registration::whereLike('registration_number', 'REG-DEMO-%')->count())->toBe(9);
 });

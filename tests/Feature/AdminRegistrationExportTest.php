@@ -53,12 +53,25 @@ test('admin can export contingent registrations to excel', function () {
         'payment_amount' => 500000,
     ]);
 
+    $otherContingent = $contingent->replicate();
+    $otherContingent->name = 'Dojo Harimau';
+    $otherContingent->save();
+    Registration::create([
+        'event_id' => $event->id,
+        'contingent_id' => $otherContingent->id,
+        'registration_number' => 'REG-HARIMAU-02',
+        'status' => 'verified',
+    ]);
+
     $response = $this->actingAs($admin)
-        ->get("/admin/pendaftaran/registrasi/export?event_id={$event->id}");
+        ->get("/admin/pendaftaran/registrasi/export?event_id={$event->id}&search=gArUdA");
 
     $response->assertOk();
     $response->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect($response->headers->get('Content-Disposition'))->toContain('.xlsx');
+    expect(registrationExportWorksheet($response->getContent()))
+        ->toContain('REG-GARUDA-01')
+        ->not->toContain('REG-HARIMAU-02');
 });
 
 test('admin can export match groups to excel', function () {
@@ -147,14 +160,39 @@ test('admin can export athlete verifications to excel', function () {
         'height' => 170,
         'kyu_dan' => 'Kyu 1',
     ]);
+    Athlete::create([
+        'contingent_id' => $contingent->id,
+        'name' => 'Atlet Pembanding',
+        'gender' => 'L',
+    ]);
 
     $response = $this->actingAs($admin)
-        ->get("/admin/pendaftaran/verifikasi/export?event_id={$event->id}");
+        ->get("/admin/pendaftaran/verifikasi/export?event_id={$event->id}&search=kEnShI");
 
     $response->assertOk();
     $response->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect($response->headers->get('Content-Disposition'))->toContain('.xlsx');
+    expect(registrationExportWorksheet($response->getContent()))
+        ->toContain('Ahmad Kenshi')
+        ->not->toContain('Atlet Pembanding');
 });
+
+function registrationExportWorksheet(string $content): string
+{
+    $path = tempnam(sys_get_temp_dir(), 'registration-export-test-');
+    file_put_contents($path, $content);
+    $archive = new ZipArchive;
+
+    try {
+        expect($archive->open($path))->toBeTrue();
+        $worksheet = $archive->getFromName('xl/worksheets/sheet1.xml');
+        $archive->close();
+
+        return $worksheet;
+    } finally {
+        unlink($path);
+    }
+}
 
 test('referee can check in with role-specific court qr and is rejected if scanning wrong role', function () {
     config()->set('app.tenant_base_domain', 'localhost');

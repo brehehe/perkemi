@@ -35,6 +35,30 @@ test('admin arbitration pages accept the all event option', function () {
             ->where('activeEvent.id', $event->id));
 });
 
+test('arbitration routes reject events outside the account assignment', function () {
+    $event = arbitrationEvent('unassigned');
+    $user = User::factory()->create();
+    $this->actingAs($user);
+
+    foreach (['wasit', 'scoring', 'scoring.export', 'evaluation', 'evaluation.export'] as $route) {
+        $this->get(route('admin.arbitrase.'.$route, ['event_id' => $event->id]))->assertNotFound();
+    }
+    $this->get(route('admin.pertandingan.wasit.index', ['event_id' => $event->id]))->assertNotFound();
+});
+
+test('score report rejects a court outside the requested event', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('Super Admin');
+    $event = arbitrationEvent('score-event');
+    $other = arbitrationEvent('score-foreign-event');
+    $court = $other->courts()->create(['name' => 'Court luar event', 'order' => 1, 'is_active' => true]);
+
+    $this->actingAs($admin)->get(route('admin.arbitrase.scoring', [
+        'event_id' => $event->id,
+        'court_id' => $court->id,
+    ]))->assertNotFound();
+});
+
 test('admin filters event referees using status tabs', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
@@ -152,8 +176,10 @@ test('admin can attach an existing master referee without creating a duplicate',
         ->assertInertia(fn (Assert $page) => $page
             ->where('activeEvent.id', $event->id)
             ->has('events')
-            ->has('availableReferees', 1)
-            ->where('availableReferees.0.id', $referee->id));
+            ->missing('availableReferees')
+            ->reloadOnly('availableReferees', fn (Assert $page) => $page
+                ->has('availableReferees', 1)
+                ->where('availableReferees.0.id', $referee->id)));
 
     $this->actingAs($admin)
         ->post(route('admin.arbitrase.wasit.store', ['event_id' => $event->id]), [
@@ -294,6 +320,17 @@ test('admin scoring menu renders the event judge score report', function () {
         ->assertSee('Lembar Nilai Embu')
         ->assertSee('GOHO 1 · Serangan (Kougeki)')
         ->assertSee('EKSPRESI 4 · Nafas, Pandangan Mata &amp; Zanshin', false);
+
+    Role::firstOrCreate(['name' => 'Wasit', 'guard_name' => 'web']);
+    $otherReferee = arbitrationReferee('Wasit Lain');
+    $otherJudge = User::factory()->create();
+    $otherReferee->update(['email' => $otherJudge->email]);
+    $event->referees()->attach($otherReferee, ['role' => 'judge']);
+    $otherJudge->assignRole('Wasit');
+
+    $this->actingAs($otherJudge)
+        ->get(route('admin.arbitrase.scoring.print.embu', ['embuJudgeScore' => $judgeScore, 'event_id' => $event->id]))
+        ->assertNotFound();
 
     $this->actingAs($admin)
         ->get(route('admin.arbitrase.scoring.export', ['event_id' => $event->id, 'type' => 'embu']))

@@ -1,8 +1,10 @@
-import Combobox from '@/Components/UI/Forms/Combobox';
+import AlertConfirm from '@/Components/UI/Feedback/AlertConfirm';
 import Modal from '@/Components/UI/Overlays/Modal';
+import Button from '@/Components/UI/Elements/Button';
+import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import AdminLayout from '@/Layouts/AdminLayout';
-import { Head, Link, router, usePage } from '@inertiajs/react';
-import React, { Fragment, useEffect, useMemo, useState } from 'react';
+import { Deferred, Head, router, usePage } from '@inertiajs/react';
+import { Fragment, useDeferredValue, useMemo, useState } from 'react';
 
 const timeToMinutes = (time) => {
     const [hours, minutes] = String(time || '00:00').split(':').map(Number);
@@ -18,9 +20,11 @@ const minutesToTime = (minutes) => {
     return `${String(hours).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
 };
 
+const dateTimeMinutes = (date, time) => Date.parse(`${date}T${time}:00Z`) / 60000;
+
 const sessionSlots = (session, duration) => {
-    const start = timeToMinutes(session.start_time);
-    const end = timeToMinutes(session.end_time);
+    const start = dateTimeMinutes(session.date, session.start_time);
+    const end = dateTimeMinutes(session.end_date || session.date, session.end_time);
     const slots = [];
 
     for (let cursor = start; cursor + duration <= end; cursor += duration) {
@@ -36,11 +40,59 @@ const normalizeErrors = (errors) => Object.values(errors || {})
     .flatMap((message) => Array.isArray(message) ? message : [message])
     .filter(Boolean);
 
+const emptyBoard = {
+    categories: [],
+    matches: [],
+    unscheduledMatches: [],
+    conflictSummary: {},
+    summary: {},
+    drawingsPublished: false,
+    scheduleIsLocked: false,
+};
+
+function ScheduleBoardSkeleton({ courtCount = 0 }) {
+    return (
+        <div role="status" aria-live="polite" className="space-y-4">
+            <span className="sr-only">Memuat papan jadwal pertandingan.</span>
+            <div className="grid animate-pulse gap-2 rounded-2xl border border-slate-200 bg-white p-3 motion-reduce:animate-none dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-2 lg:grid-cols-4">
+                {Array.from({ length: 4 }).map((_, index) => (
+                    <div key={index} className="h-14 rounded-xl bg-slate-100 dark:bg-slate-800" />
+                ))}
+            </div>
+            <div className="animate-pulse overflow-hidden rounded-2xl border border-slate-200 bg-white motion-reduce:animate-none dark:border-slate-800 dark:bg-slate-900">
+                <div className="h-14 border-b border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-800" />
+                <div className="grid gap-px bg-slate-200 p-px dark:bg-slate-800" style={{ gridTemplateColumns: `90px repeat(${Math.max(courtCount, 1)}, minmax(220px, 1fr))` }}>
+                    {Array.from({ length: Math.max(courtCount, 1) + 1 }).map((_, index) => (
+                        <div key={index} className="h-64 bg-white dark:bg-slate-900" />
+                    ))}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function ScheduleBoardError() {
+    return (
+        <section role="alert" className="rounded-2xl border border-rose-300 bg-rose-50 p-5 text-rose-950 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-100">
+            <h2 className="text-base font-bold">Papan jadwal belum dapat dimuat</h2>
+            <p className="mt-1 text-sm leading-relaxed">Data event tetap aman. Muat ulang papan jadwal untuk mencoba kembali.</p>
+            <button
+                type="button"
+                onClick={() => router.reload({ only: ['scheduleBoard'], preserveScroll: true })}
+                className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-rose-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-rose-800 active:bg-rose-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700"
+            >
+                <i className="fa-solid fa-rotate-right" aria-hidden="true" />
+                Muat ulang papan jadwal
+            </button>
+        </section>
+    );
+}
+
 function EmptyState({ icon, title, description }) {
     return (
         <section className="rounded-2xl border border-dashed border-[#d9cfc3] bg-white px-5 py-10 text-center shadow-sm sm:px-6 sm:py-16">
             <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f7f4ef] text-xl text-[#9a6b20]">
-                <i className={`fa-solid ${icon}`} />
+                <i className={`fa-solid ${icon}`} aria-hidden="true" />
             </span>
             <h2 className="mt-4 text-lg font-bold text-[#17120f]">{title}</h2>
             <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-[#746b63]">{description}</p>
@@ -53,6 +105,7 @@ function MatchCard({
     canManage,
     isSelected,
     isProcessing,
+    mutationPending,
     onSelect,
     onUnschedule,
     onDragStart,
@@ -62,10 +115,11 @@ function MatchCard({
     onOpenMoveCategoryModal,
 }) {
     const isEmbu = match.category_type === 'embu';
-    const isCompleted = match.status === 'completed';
+    const isCompleted = ['completed', 'finished'].includes(match.status);
+    const isLocked = match.is_schedule_locked;
     const isExactClash = match.clash_type === 'exact';
     const isTightClash = match.clash_type === 'tight';
-    const canMoveThisMatch = canManage && !isProcessing && !isCompleted;
+    const canMoveThisMatch = canManage && !mutationPending && !isLocked;
 
     const redDisplay = match.red_athlete || match.red_label || 'Menunggu lawan';
     const blueDisplay = match.blue_athlete || match.blue_label || 'Menunggu lawan';
@@ -110,7 +164,7 @@ function MatchCard({
 
                     <div className="mt-1.5 flex items-start justify-between gap-1.5">
                         <h3 className="text-sm font-bold leading-snug text-[#17120f]">{match.category_name}</h3>
-                        {canManage && !isCompleted && onOpenMoveCategoryModal && (
+                        {canMoveThisMatch && onOpenMoveCategoryModal && (
                             <button
                                 type="button"
                                 draggable
@@ -135,8 +189,8 @@ function MatchCard({
                     <p className="mt-0.5 text-xs font-semibold text-[#746b63]">{match.round_label}</p>
                 </div>
                 {canManage && (
-                    isCompleted ? (
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" title="Partai sudah selesai · Hasil & Nilai Terkunci">
+                    isLocked ? (
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" title={isCompleted ? 'Partai selesai' : 'Partai sedang berlangsung'}>
                             <i className="fa-solid fa-lock text-[11px]" />
                         </span>
                     ) : (
@@ -244,17 +298,17 @@ function MatchCard({
             </div>
             {canManage && (
                 <div className="mt-2 flex items-center gap-1.5">
-                    {isCompleted ? (
+                    {isLocked ? (
                         <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-100/60 rounded-lg px-2.5 py-1.5 w-full justify-center">
                             <i className="fa-solid fa-shield-check text-xs" />
-                            <span>Hasil Selesai · Nilai Permanen</span>
+                            <span>{isCompleted ? 'Partai selesai' : 'Partai sedang berlangsung'}</span>
                         </div>
                     ) : (
                         <>
                             <button
                                 type="button"
                                 onClick={() => onSelect(match.id)}
-                                disabled={isProcessing}
+                                disabled={mutationPending}
                                 aria-pressed={isSelected}
                                 className="min-h-9 flex-1 rounded-lg border border-black/10 bg-white/80 px-2 py-1.5 text-xs font-bold text-[#5f574f] transition hover:border-[#c0392b]/40 hover:text-[#a93226] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:cursor-wait"
                             >
@@ -264,8 +318,9 @@ function MatchCard({
                                 <button
                                     type="button"
                                     onClick={() => onUnschedule(match.id)}
-                                    disabled={isProcessing}
-                                    title="Lepas dari jadwal (kembalikan ke antrean belum terjadwal)"
+                                    disabled={mutationPending}
+                                    aria-label="Lepas partai dari jadwal"
+                                    title="Kembalikan ke antrean belum terjadwal"
                                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50/80 text-rose-700 transition hover:bg-rose-100 hover:text-rose-900"
                                 >
                                     <i className="fa-solid fa-arrow-rotate-left text-xs" />
@@ -284,18 +339,20 @@ export default function Schedule({
     events = [],
     courts = [],
     sessions = [],
-    categories = [],
-    matches = [],
-    unscheduledMatches = [],
-    conflictSummary = {},
     settings = null,
-    summary = {},
-    drawingsPublished = false,
-    scheduleIsLocked = false,
     canManageSchedule = false,
     breaks = [],
+    scheduleBoard = null,
 }) {
     const { flash = {} } = usePage().props;
+    const board = scheduleBoard || emptyBoard;
+    const categories = board.categories || [];
+    const matches = board.matches || [];
+    const unscheduledMatches = board.unscheduledMatches || [];
+    const conflictSummary = board.conflictSummary || {};
+    const summary = board.summary || {};
+    const drawingsPublished = Boolean(board.drawingsPublished);
+    const scheduleIsLocked = Boolean(board.scheduleIsLocked);
     const [selectedMatchId, setSelectedMatchId] = useState(null);
     const [draggedMatchId, setDraggedMatchId] = useState(null);
     const [draggedCategory, setDraggedCategory] = useState(null);
@@ -309,16 +366,47 @@ export default function Schedule({
     const [showUnscheduledPanel, setShowUnscheduledPanel] = useState(false);
     const [filterClashOnly, setFilterClashOnly] = useState(false);
     const [isGeneratingSchedule, setIsGeneratingSchedule] = useState(false);
-    const [showPdfMenu, setShowPdfMenu] = useState(false);
+    const [confirmGenerate, setConfirmGenerate] = useState(false);
+    const isMutatingSchedule = Boolean(isGeneratingSchedule || processingMatchId || processingCategoryId);
+    const canEditBoard = canManageSchedule && !isMutatingSchedule;
+    const canGenerateSchedule = canEditBoard && !drawingsPublished;
+    const [categorySearch, setCategorySearch] = useState('');
+    const [categoryTypeFilter, setCategoryTypeFilter] = useState('all');
+    const deferredCategorySearch = useDeferredValue(categorySearch);
 
-    useEffect(() => {
-        const closeMenu = () => setShowPdfMenu(false);
-        if (showPdfMenu) {
-            window.addEventListener('click', closeMenu);
-            return () => window.removeEventListener('click', closeMenu);
+    const filteredCategories = useMemo(() => {
+        let list = categories;
+        if (categoryTypeFilter !== 'all') {
+            list = list.filter((c) => c.type === categoryTypeFilter);
         }
-    }, [showPdfMenu]);
+        if (deferredCategorySearch.trim()) {
+            const query = deferredCategorySearch.toLocaleLowerCase('id-ID');
+            list = list.filter((c) => (c.name || '').toLowerCase().includes(query));
+        }
+        return list;
+    }, [categories, categoryTypeFilter, deferredCategorySearch]);
     const duration = Math.max(1, Number(settings?.match_duration_minutes || 10));
+    const slotsBySession = useMemo(() => new Map(sessions.map((session) => [
+        session.id,
+        sessionSlots(session, duration),
+    ])), [sessions, duration]);
+    const protectedSlotsBySession = useMemo(() => {
+        const intervals = breaks.map((pause) => ({
+            ...pause,
+            start: dateTimeMinutes(pause.date, pause.start_time),
+            end: dateTimeMinutes(pause.end_date || pause.date, pause.end_time),
+        }));
+        return new Map(sessions.map((session) => {
+            const start = dateTimeMinutes(session.date, session.start_time);
+            const slots = slotsBySession.get(session.id) || [];
+            return [session.id, new Map(slots.flatMap((label, index) => {
+                const slotStart = start + index * duration;
+                const pause = intervals.find((item) => slotStart < item.end && slotStart + duration > item.start);
+                return pause ? [[label, pause]] : [];
+            }))];
+        }));
+    }, [breaks, duration, sessions, slotsBySession]);
+
     const eventQuery = activeEvent?.id ? `?event_id=${encodeURIComponent(activeEvent.id)}` : '';
     const matchesBySlot = useMemo(() => new Map(matches.map((match) => [
         slotKey(match.session_id, match.scheduled_start, match.court_id),
@@ -330,7 +418,6 @@ export default function Schedule({
         return map;
     }, [matches, unscheduledMatches]);
     const selectedMatch = selectedMatchId ? matchesById.get(selectedMatchId) : null;
-    const processingMatch = processingMatchId ? matchesById.get(processingMatchId) : null;
     const gridTemplateColumns = `90px repeat(${Math.max(courts.length, 1)}, minmax(260px, 1fr))`;
 
     const selectedCategoryInModal = useMemo(() => {
@@ -338,7 +425,24 @@ export default function Schedule({
         return categories.find((c) => c.id === moveCategoryModal.categoryId) || null;
     }, [categories, moveCategoryModal.categoryId]);
 
+    const errorsForVisit = {
+        only: ['scheduleBoard', 'settings', 'flash', 'errors'],
+        preserveScroll: true,
+        onError: (errors) => setClientErrors(normalizeErrors(errors)),
+        onNetworkError: () => {
+            setClientErrors(['Hasil perubahan belum dapat dikonfirmasi. Muat ulang jadwal sebelum mencoba lagi.']);
+            return false;
+        },
+        onHttpException: (response) => {
+            if (response.status < 500) return;
+            setClientErrors(['Jadwal belum dapat diperbarui. Muat ulang jadwal sebelum mencoba lagi.']);
+            return false;
+        },
+    };
+
     const openMoveCategoryModal = (categoryId = null) => {
+        if (!canEditBoard || !scheduleBoard) return;
+        setClientErrors([]);
         const targetCat = categoryId
             ? categories.find((c) => c.id === categoryId)
             : (categories[0] || null);
@@ -350,7 +454,7 @@ export default function Schedule({
     };
 
     const moveCategoryCourt = (categoryId, targetCourtId, options = {}) => {
-        if (!canManageSchedule || processingCategoryId || !categoryId || !targetCourtId) {
+        if (!canEditBoard || !categoryId || !targetCourtId) {
             return;
         }
 
@@ -364,13 +468,12 @@ export default function Schedule({
             target_start_time: options.target_start_time || null,
             placement_mode: options.placement_mode || 'auto',
         }, {
-            preserveScroll: true,
+            ...errorsForVisit,
             onSuccess: () => {
                 setMoveCategoryModal({ isOpen: false, categoryId: null });
                 setDraggedCategory(null);
                 setDropTarget(null);
             },
-            onError: (errors) => setClientErrors(normalizeErrors(errors)),
             onFinish: () => {
                 setProcessingCategoryId(null);
                 setDraggedCategory(null);
@@ -380,6 +483,7 @@ export default function Schedule({
     };
 
     const handleCategoryDragStart = (event, categoryId, categoryName) => {
+        if (!canEditBoard) { event.preventDefault(); return; }
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData('text/perkemi-category', categoryId);
         event.dataTransfer.setData('text/plain', `category:${categoryId}`);
@@ -393,39 +497,35 @@ export default function Schedule({
         setDropTarget(null);
     };
 
-    const handleGenerateSchedule = () => {
-        if (!canManageSchedule || isGeneratingSchedule || !activeEvent?.id) {
-            return;
-        }
-
-        if (!window.confirm('Susun ulang seluruh jadwal pertandingan secara otomatis ke court dan sesi pertandingan yang tersedia?\n\nJadwal jeda resmi ISHOMA tetap dipertahankan dan terproteksi sehingga tidak ada partai tanding di waktu istirahat.')) {
-            return;
-        }
-
+    const openGenerateConfirmation = () => {
+        if (!canGenerateSchedule || !scheduleBoard || !activeEvent?.id) return;
         setClientErrors([]);
+        setConfirmGenerate(true);
+    };
+
+    const handleGenerateSchedule = () => {
+        if (!canGenerateSchedule || !confirmGenerate) return;
         setIsGeneratingSchedule(true);
-        router.post('/admin/pertandingan/jadwal/generate', {
-            event_id: activeEvent.id,
-        }, {
-            preserveScroll: true,
-            onError: (errors) => setClientErrors(normalizeErrors(errors)),
+        setClientErrors([]);
+        router.post('/admin/pertandingan/jadwal/generate', { event_id: activeEvent.id }, {
+            ...errorsForVisit,
+            onSuccess: () => setConfirmGenerate(false),
             onFinish: () => setIsGeneratingSchedule(false),
         });
     };
 
     const unscheduleMatch = (matchId) => {
-        if (!canManageSchedule || processingMatchId) return;
+        if (!canEditBoard || matchesById.get(matchId)?.is_schedule_locked) return;
         setClientErrors([]);
         router.delete(`/admin/pertandingan/jadwal/matches/${matchId}`, {
             data: { event_id: activeEvent.id },
-            preserveScroll: true,
+            ...errorsForVisit,
             onStart: () => setProcessingMatchId(matchId),
             onSuccess: () => {
                 setSelectedMatchId(null);
                 setDraggedMatchId(null);
                 setDropTarget(null);
             },
-            onError: (errors) => setClientErrors(normalizeErrors(errors)),
             onFinish: () => setProcessingMatchId(null),
         });
     };
@@ -433,19 +533,19 @@ export default function Schedule({
     const moveMatch = (matchId, session, court, startTime, swapWithMatchId = null) => {
         const match = matchesById.get(matchId);
 
-        if (!match || !canManageSchedule || processingMatchId) {
+        if (!match || !canEditBoard || protectedSlotsBySession.get(session.id)?.has(startTime)) {
             return;
         }
 
-        if (match.status === 'completed') {
-            setClientErrors(['Partai yang sudah selesai dipertandingkan tidak dapat dipindahkan demi integritas rekam hasil.']);
+        if (match.is_schedule_locked) {
+            setClientErrors(['Partai yang sedang berlangsung atau sudah selesai tidak dapat dipindahkan.']);
             return;
         }
 
         if (swapWithMatchId) {
             const swapTarget = matchesById.get(swapWithMatchId);
-            if (swapTarget?.status === 'completed') {
-                setClientErrors(['Partai tujuan pertukaran sudah selesai dipertandingkan dan tidak dapat ditukar.']);
+            if (swapTarget?.is_schedule_locked) {
+                setClientErrors(['Partai tujuan sedang berlangsung atau sudah selesai dan tidak dapat ditukar.']);
                 return;
             }
         }
@@ -464,10 +564,9 @@ export default function Schedule({
             start_time: startTime,
             swap_with_match_id: swapWithMatchId,
         }, {
-            preserveScroll: true,
+            ...errorsForVisit,
             onStart: () => setProcessingMatchId(match.id),
             onSuccess: () => setSelectedMatchId(null),
-            onError: (errors) => setClientErrors(normalizeErrors(errors)),
             onFinish: () => {
                 setProcessingMatchId(null);
                 setDraggedMatchId(null);
@@ -477,6 +576,7 @@ export default function Schedule({
     };
 
     const handleDragStart = (event, match) => {
+        if (!canEditBoard || match.is_schedule_locked) { event.preventDefault(); return; }
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData('text/plain', match.id);
         setDraggedMatchId(match.id);
@@ -487,6 +587,7 @@ export default function Schedule({
     const handleDrop = (event, session, court, startTime, swapWithMatchId = null) => {
         event.preventDefault();
         event.stopPropagation();
+        if (!canEditBoard || protectedSlotsBySession.get(session.id)?.has(startTime)) return;
 
         const categoryId = event.dataTransfer.getData('text/perkemi-category') || draggedCategory?.id;
         if (categoryId) {
@@ -506,26 +607,115 @@ export default function Schedule({
 
     return (
         <AdminLayout title="Jadwal Pertandingan">
-            <Head title="Jadwal Pertandingan | Smart Perkemi" />
+            <Head title={`Jadwal Pertandingan · ${activeEvent?.name || 'Smart Perkemi'}`} />
 
-            <div className="space-y-5 font-sans text-[#17120f]">
-                <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl md:p-6">
-                    <div className="absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" />
-                    <div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                        <div>
-                            <p className="text-sm font-bold uppercase tracking-[.14em] text-[#e1b94e]">Jadwal per event</p>
-                            <h1 className="mt-1.5 text-2xl font-bold leading-tight tracking-tight md:text-3xl">Papan Jadwal Pertandingan</h1>
-                            <p className="mt-2.5 max-w-3xl text-sm leading-relaxed text-white/70">
-                                Geser satu kartu untuk memindahkan satu partai. Jatuhkan ke kartu lain untuk menukar dua partai; kartu lainnya tetap pada jadwal semula.
+            <div className="space-y-6 pb-12 font-sans text-slate-900 dark:text-slate-100">
+                {/* Perkemi Standard Page Header */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                        {activeEvent && (
+                            <p className="mb-1.5 truncate text-xs font-semibold text-[#9f2f25] dark:text-rose-300">
+                                {activeEvent.name} {activeEvent.city ? `· ${activeEvent.city}` : ''}
                             </p>
-                        </div>
+                        )}
+
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Papan Jadwal Pertandingan
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                            Alokasi partai pertandingan ke gelanggang (court) dan sesi rundown resmi. Geser kartu partai untuk memindahkan waktu atau menukar posisi partai.
+                        </p>
                     </div>
-                </section>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                        {canManageSchedule && (
+                            <Button
+                                pill
+                                variant="primary"
+                                size="md"
+                                onClick={openGenerateConfirmation}
+                                disabled={!canGenerateSchedule || !scheduleBoard}
+                                loading={isGeneratingSchedule}
+                                iconLeft={<i className="fa-solid fa-calendar-plus text-xs" aria-hidden="true" />}
+                            >
+                                Generate Jadwal
+                            </Button>
+                        )}
+                        <ActionMenuDropdown
+                            label="Menu Aksi"
+                            theme="dark"
+                            menuHeader="Aksi Jadwal & Dokumen"
+                            icon={<i className="fa-solid fa-sliders text-xs text-white" />}
+                            items={[
+                                canEditBoard && categories.length > 0 ? {
+                                    label: 'Pindah Nomor Pertandingan',
+                                    description: 'Pindahkan seluruh nomor pertandingan ke gelanggang lain',
+                                    icon: <i className="fa-solid fa-arrows-split-up-and-left text-amber-500" />,
+                                    onClick: () => openMoveCategoryModal(),
+                                } : null,
+                                {
+                                    label: 'Download PDF Jadwal (Lengkap)',
+                                    description: 'Tabel Embu & Randori terpisah seluruh gelanggang',
+                                    icon: <i className="fa-solid fa-file-pdf text-rose-500" />,
+                                    href: `/admin/pertandingan/jadwal/pdf${eventQuery}&mode=separated`,
+                                    target: '_blank',
+                                    tone: 'default',
+                                    badge: 'PDF',
+                                },
+                                {
+                                    label: 'Download PDF Kronologis',
+                                    description: 'Tabel urut jam partai (campur)',
+                                    icon: <i className="fa-solid fa-clock text-blue-500" />,
+                                    href: `/admin/pertandingan/jadwal/pdf${eventQuery}&mode=mixed`,
+                                    target: '_blank',
+                                    tone: 'default',
+                                    badge: 'PDF',
+                                },
+                                {
+                                    label: 'Download Excel (Workbook)',
+                                    description: 'File spreadsheet resmi jadwal & court',
+                                    icon: <i className="fa-solid fa-file-excel text-emerald-500" />,
+                                    href: `/admin/pertandingan/jadwal/export${eventQuery}`,
+                                    target: '_blank',
+                                    tone: 'default',
+                                    badge: 'XLSX',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Bagan Drawing',
+                                    description: 'Buka bagan pertandingan & status bagan',
+                                    icon: <i className="fa-solid fa-diagram-project text-blue-400" />,
+                                    href: `/admin/pertandingan/drawing${eventQuery}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                                {
+                                    label: 'Penimbangan Badan (Weigh-In)',
+                                    description: 'Operasional verifikasi berat kenshi Randori',
+                                    icon: <i className="fa-solid fa-weight-scale text-purple-400" />,
+                                    href: `/admin/pertandingan/timbang-badan${eventQuery}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                                {
+                                    label: 'Verifikasi Berkas Kenshi',
+                                    description: 'Pemeriksaan berkas pendaftaran atlet',
+                                    icon: <i className="fa-solid fa-user-check text-emerald-400" />,
+                                    href: `/admin/pendaftaran/verifikasi${eventQuery}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                            ].filter(Boolean)}
+                        />
+                    </div>
+                </div>
 
                 {!activeEvent ? (
                     <EmptyState icon="fa-calendar-xmark" title="Event belum dipilih" description="Pilih event untuk melihat dan mengatur jadwal pertandingan." />
                 ) : (
-                    <>
+                    <Deferred data="scheduleBoard" fallback={<ScheduleBoardSkeleton courtCount={courts.length} />} rescue={<ScheduleBoardError />}>
+                        {scheduleBoard ? (
+                            <>
                         {flash.success && clientErrors.length === 0 && (
                             <div aria-live="polite" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                                 <div className="flex items-start gap-3">
@@ -535,7 +725,7 @@ export default function Schedule({
                             </div>
                         )}
 
-                        {clientErrors.length > 0 && (
+                        {clientErrors.length > 0 && !confirmGenerate && !moveCategoryModal.isOpen && (
                             <div role="alert" className="fixed right-4 top-20 z-50 w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 shadow-xl">
                                 <div className="flex items-start gap-3">
                                     <i className="fa-solid fa-circle-exclamation mt-0.5 text-rose-600" aria-hidden="true" />
@@ -558,10 +748,10 @@ export default function Schedule({
                         )}
 
                         {drawingsPublished && (
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50/90 via-sky-50/80 to-blue-50/90 p-4 text-sm text-blue-950 shadow-2xs">
+                            <div className="flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-100 sm:flex-row sm:items-center sm:justify-between">
                                 <div className="flex items-start gap-3 min-w-0">
                                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/20 text-blue-800">
-                                        <i className="fa-solid fa-calendar-check text-xs" />
+                                        <i className="fa-solid fa-calendar-check text-xs" aria-hidden="true" />
                                     </span>
                                     <div>
                                         <p className="font-bold text-[#17120f] flex items-center gap-2 flex-wrap">
@@ -595,17 +785,19 @@ export default function Schedule({
                                             <span>Peringatan Jadwal: Terdeteksi Atlet yang Sama di Waktu Berdekatan</span>
                                             {conflictSummary.exact_clashes_count > 0 && (
                                                 <span className="rounded-full bg-rose-100 border border-rose-300 px-2.5 py-0.5 text-xs font-bold text-rose-800">
-                                                    🔴 {conflictSummary.exact_clashes_count} Bentrok Waktu Sama
+                                                    <i className="fa-solid fa-circle-exclamation mr-1" aria-hidden="true" />
+                                                    {conflictSummary.exact_clashes_count} Bentrok Waktu Sama
                                                 </span>
                                             )}
                                             {conflictSummary.tight_clashes_count > 0 && (
                                                 <span className="rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-xs font-bold text-amber-800">
-                                                    🟡 {conflictSummary.tight_clashes_count} Jeda Mepet (Butuh Space)
+                                                    <i className="fa-solid fa-clock mr-1" aria-hidden="true" />
+                                                    {conflictSummary.tight_clashes_count} Jeda Mepet
                                                 </span>
                                             )}
                                         </p>
                                         <p className="mt-1 text-xs leading-relaxed text-[#746b63]">
-                                            Nama kontingen dan atlet kini ditampilkan langsung pada setiap kartu partai. Kartu <strong>merah</strong> menandakan waktu bersamaan di gelanggang lain, dan kartu <strong>kuning</strong> menandakan jeda istirahat mepet (≤ 30 menit).
+                                            Nama kontingen dan atlet ditampilkan pada setiap kartu partai. Kartu <strong>merah</strong> menandakan waktu bersamaan di gelanggang lain, dan kartu <strong>kuning</strong> menandakan waktu istirahat kurang dari 30 menit.
                                             Tarik kartu ke slot waktu kosong atau klik &quot;Pilih partai&quot; lalu klik slot kosong untuk memberikan ruang jeda istirahat yang aman bagi atlet.
                                         </p>
                                     </div>
@@ -614,6 +806,7 @@ export default function Schedule({
                                 <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
                                     <button
                                         type="button"
+                                        aria-pressed={filterClashOnly}
                                         onClick={() => setFilterClashOnly(!filterClashOnly)}
                                         className={`rounded-xl px-3.5 py-2 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs ${
                                             filterClashOnly
@@ -638,174 +831,61 @@ export default function Schedule({
                             </div>
                         )}
 
-                        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <section aria-label="Ringkasan jadwal" className="grid gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 sm:grid-cols-2 xl:grid-cols-4">
                             {[
-                                ['Partai terjadwal', summary.scheduled_matches || 0, 'fa-calendar-check', 'text-emerald-600'],
-                                ['Belum terjadwal', summary.unscheduled_matches || 0, 'fa-calendar-xmark', 'text-amber-600'],
-                                ['Nomor pertandingan', summary.categories || 0, 'fa-list-ol', 'text-blue-600'],
-                                ['Court aktif', summary.courts || 0, 'fa-vector-square', 'text-[#c0392b]'],
-                            ].map(([label, value, icon, color]) => (
-                                <div key={label} className="rounded-xl border border-[#e8e1d8] bg-white p-4 shadow-sm">
-                                    <div className="flex items-center justify-between">
-                                        <p className="text-sm font-semibold text-[#746b63]">{label}</p>
-                                        <i className={`fa-solid ${icon} ${color}`} />
-                                    </div>
-                                    <p className="mt-2 text-3xl font-bold leading-none">{value}</p>
+                                ['Partai terjadwal', summary.scheduled_matches || 0],
+                                ['Belum terjadwal', summary.unscheduled_matches || 0],
+                                ['Nomor pertandingan', summary.categories || 0],
+                                ['Court aktif', summary.courts || 0],
+                            ].map(([label, value]) => (
+                                <div key={label} className="flex items-center justify-between gap-3 bg-white px-4 py-3 dark:bg-slate-900 sm:block">
+                                    <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">{label}</p>
+                                    <p className="text-xl font-black leading-none text-slate-950 dark:text-white sm:mt-2">{value}</p>
                                 </div>
                             ))}
                         </section>
 
-                        <section className="flex flex-col gap-4 rounded-xl border border-[#e8e1d8] bg-white p-4 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+                        {/* Operational Information Bar */}
+                        <section className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900 p-4 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
                             <div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-sm font-bold uppercase tracking-wide text-[#9a6b20]">{activeEvent.name}</p>
+                                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{activeEvent.name}</span>
                                     {breaks?.length > 0 && (
-                                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 shadow-2xs">
-                                            <i className="fa-solid fa-mug-hot text-amber-700 text-[10px]" />
-                                            {breaks.length} Sesi ISHOMA / Istirahat
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                                            <i className="fa-solid fa-mug-hot text-amber-600 text-[10px]" />
+                                            {breaks.length} Sesi ISHOMA
                                         </span>
                                     )}
                                 </div>
-                                <p className="mt-1.5 text-sm leading-relaxed text-[#746b63]">
-                                    Slot {duration} menit · jeda atlet minimal {settings?.minimum_rest_minutes || 0} menit. Pemindahan hanya berlaku untuk satu partai yang dipilih.
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                    Slot {duration} menit · Jeda istirahat kenshi minimal {settings?.minimum_rest_minutes || 0} menit. Geser atau klik kartu partai untuk mengatur jadwal.
                                 </p>
                                 {selectedMatch && (
-                                    <p className="mt-2 text-sm font-semibold text-[#a93226]">
-                                        Partai dipilih: {selectedMatch.category_name} #{selectedMatch.sequence}. Pilih slot kosong untuk memindahkan atau partai lain untuk menukar.
+                                    <p className="mt-1.5 text-xs font-bold text-[#c2272d]">
+                                        Partai dipilih: #{selectedMatch.sequence} {selectedMatch.category_name}. Pilih slot kosong untuk memindahkan atau klik partai lain untuk menukar.
                                     </p>
                                 )}
                             </div>
-                            <div className="grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap">
-                                {canManageSchedule && (
-                                    <>
-                                        <button
-                                            type="button"
-                                            onClick={handleGenerateSchedule}
-                                            disabled={isGeneratingSchedule}
-                                            className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#17120f] px-3.5 py-2.5 text-sm font-bold text-[#f0c060] shadow-sm hover:bg-black transition disabled:opacity-50 cursor-pointer"
-                                            title="Susun ulang alokasi seluruh partai ke gelanggang dan sesi secara otomatis"
-                                        >
-                                            <i className={`fa-solid ${isGeneratingSchedule ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'} mr-1.5`} />
-                                            {isGeneratingSchedule ? 'Menyusun Jadwal...' : 'Generate Jadwal'}
-                                        </button>
-                                        {categories.length > 0 && (
-                                            <button
-                                                type="button"
-                                                onClick={() => openMoveCategoryModal()}
-                                                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#d4a843] bg-[#fffaf0] px-3.5 py-2.5 text-sm font-bold text-[#8b651e] hover:bg-[#fff3d5] shadow-2xs transition cursor-pointer"
-                                            >
-                                                <i className="fa-solid fa-arrows-split-up-and-left mr-1.5" />Pindah Nomor Pertandingan
-                                            </button>
-                                        )}
-                                    </>
-                                )}
-                                <Link href={`/admin/pertandingan/drawing${eventQuery}`} className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#ded5ca] px-3.5 py-2.5 text-sm font-semibold text-[#5f574f] hover:bg-[#f7f4ef]">
-                                    <i className="fa-solid fa-diagram-project mr-1.5" />Lihat Drawing
-                                </Link>
-                                <div className="relative inline-block text-left" onClick={(e) => e.stopPropagation()}>
-                                    <button
+                            {canManageSchedule && categories.length > 0 && (
+                                <div className="shrink-0 flex items-center gap-2">
+                                    <Button
+                                        pill
+                                        size="sm"
+                                        variant="outline"
                                         type="button"
-                                        onClick={() => setShowPdfMenu((prev) => !prev)}
-                                        className="inline-flex min-h-11 items-center justify-center rounded-lg bg-rose-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-800 shadow-2xs transition cursor-pointer"
-                                        title="Download dokumen resmi PDF jadwal pertandingan (Order of Play)"
-                                        aria-expanded={showPdfMenu}
+                                        onClick={() => openMoveCategoryModal()}
+                                        iconLeft={<i className="fa-solid fa-arrows-split-up-and-left text-xs" />}
                                     >
-                                        <i className="fa-solid fa-file-pdf mr-1.5" />
-                                        <span>Download PDF Jadwal</span>
-                                        <i className={`fa-solid fa-chevron-down ml-2 text-xs transition-transform ${showPdfMenu ? 'rotate-180' : ''}`} />
-                                    </button>
-
-                                    {showPdfMenu && (
-                                        <div className="absolute right-0 mt-2 w-72 origin-top-right rounded-xl border border-slate-200 bg-white py-2 shadow-xl z-50">
-                                            <div className="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                Dokumen Lengkap
-                                            </div>
-                                            <a
-                                                href={`/admin/pertandingan/jadwal/pdf${eventQuery}&mode=separated`}
-                                                className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:text-rose-700"
-                                            >
-                                                <i className="fa-solid fa-table-list text-rose-600 text-sm w-4" />
-                                                <div>
-                                                    <div>Semua Gelanggang (Lengkap)</div>
-                                                    <div className="text-[10px] text-slate-400 font-normal">Tabel Embu &amp; Randori Terpisah</div>
-                                                </div>
-                                            </a>
-                                            <a
-                                                href={`/admin/pertandingan/jadwal/pdf${eventQuery}&mode=mixed`}
-                                                className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:text-slate-900"
-                                            >
-                                                <i className="fa-solid fa-clock text-slate-400 text-sm w-4" />
-                                                <div>
-                                                    <div>Campur Sesuai Waktu (Kronologis)</div>
-                                                    <div className="text-[10px] text-slate-400 font-normal">Satu tabel urut jam partai</div>
-                                                </div>
-                                            </a>
-
-                                            {courts.length > 0 && (
-                                                <>
-                                                    <div className="my-1.5 border-t border-slate-100" />
-                                                    <div className="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                        Download per Gelanggang (Court)
-                                                    </div>
-                                                    {courts.map((court, cIdx) => (
-                                                        <a
-                                                            key={court.id}
-                                                            href={`/admin/pertandingan/jadwal/pdf${eventQuery}&court_id=${court.id}&mode=separated`}
-                                                            className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:text-rose-700"
-                                                        >
-                                                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-rose-50 text-[10px] font-bold text-rose-700">
-                                                                {cIdx + 1}
-                                                            </span>
-                                                            <div className="min-w-0">
-                                                                <div className="truncate font-semibold">{court.name}</div>
-                                                                <div className="text-[10px] text-slate-400 font-normal">Jadwal khusus court ini</div>
-                                                            </div>
-                                                        </a>
-                                                    ))}
-                                                </>
-                                            )}
-
-                                            <div className="my-1.5 border-t border-slate-100" />
-                                            <div className="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                Filter per Kategori
-                                            </div>
-                                            <a
-                                                href={`/admin/pertandingan/jadwal/pdf${eventQuery}&type=embu`}
-                                                className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:text-amber-700"
-                                            >
-                                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-50 text-[10px] font-bold text-amber-700">
-                                                    EM
-                                                </span>
-                                                <div>
-                                                    <div>Khusus Nomor Embu Saja</div>
-                                                    <div className="text-[10px] text-slate-400 font-normal">Tanpa Sudut Merah/Biru</div>
-                                                </div>
-                                            </a>
-                                            <a
-                                                href={`/admin/pertandingan/jadwal/pdf${eventQuery}&type=randori`}
-                                                className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 hover:text-red-700"
-                                            >
-                                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-red-50 text-[10px] font-bold text-red-700">
-                                                    RA
-                                                </span>
-                                                <div>
-                                                    <div>Khusus Nomor Randori Saja</div>
-                                                    <div className="text-[10px] text-slate-400 font-normal">Aka vs Shiro</div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    )}
+                                        Pindah Nomor Pertandingan
+                                    </Button>
                                 </div>
-                                <a href={`/admin/pertandingan/jadwal/export${eventQuery}`} className="inline-flex min-h-11 items-center justify-center rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
-                                    <i className="fa-solid fa-file-excel mr-1.5" />Download Excel
-                                </a>
-                            </div>
+                            )}
                         </section>
 
                         {draggedCategory && (
-                            <div className="sticky top-4 z-40 flex items-center justify-between gap-3 rounded-2xl border-2 border-[#d4a843] bg-gradient-to-r from-[#fff9ea] to-[#fff3d5] p-3.5 shadow-xl animate-in slide-in-from-top-2">
+                            <div className="sticky top-4 z-40 flex items-center justify-between gap-3 rounded-2xl border-2 border-[#d4a843] bg-[#fff9ea] p-3.5 shadow-lg motion-safe:animate-in motion-safe:slide-in-from-top-2">
                                 <div className="flex items-center gap-3 min-w-0">
-                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#d4a843] text-white font-bold animate-pulse">
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#8b651e] text-white font-bold">
                                         <i className="fa-solid fa-arrows-split-up-and-left text-sm" />
                                     </span>
                                     <div className="min-w-0">
@@ -831,44 +911,74 @@ export default function Schedule({
                         )}
 
                         {categories && categories.length > 0 && (
-                            <section className="rounded-2xl border border-[#e8e1d8] bg-white p-4 shadow-sm">
-                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                            <section className="rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900 p-4 shadow-2xs space-y-3">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                     <div className="flex items-center gap-2">
-                                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#d4a843]/20 text-[#8b651e] font-bold text-xs">
+                                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold text-xs">
                                             <i className="fa-solid fa-layer-group" />
                                         </span>
                                         <div>
-                                            <h3 className="text-xs sm:text-sm font-bold text-[#17120f]">
-                                                Daftar Nomor Pertandingan ({categories.length})
+                                            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                                                Nomor Pertandingan ({filteredCategories.length} {filteredCategories.length !== categories.length ? `/ ${categories.length}` : ''})
                                             </h3>
-                                            <p className="text-[11px] text-[#746b63]">
-                                                Tarik nomor pertandingan ke header court tujuan untuk memindahkan seluruh partainya sekaligus secara otomatis.
+                                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Tarik nomor pertandingan ke header gelanggang untuk memindahkan seluruh partai nomor ini.
                                             </p>
                                         </div>
                                     </div>
-                                    {canManageSchedule && (
-                                        <button
-                                            type="button"
-                                            onClick={() => openMoveCategoryModal()}
-                                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#d4a843] bg-[#fffaf0] px-3 py-1.5 text-xs font-bold text-[#8b651e] hover:bg-[#fff3d5] shadow-2xs self-start sm:self-auto"
-                                        >
-                                            <i className="fa-solid fa-arrows-split-up-and-left text-xs" />
-                                            <span>Pindah Nomor Pertandingan</span>
-                                        </button>
-                                    )}
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <div className="flex items-center rounded-full bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
+                                            {[
+                                                ['all', 'Semua'],
+                                                ['embu', 'Embu'],
+                                                ['randori', 'Randori'],
+                                            ].map(([tVal, tLabel]) => (
+                                                <button
+                                                    key={tVal}
+                                                    type="button"
+                                                    onClick={() => setCategoryTypeFilter(tVal)}
+                                                    aria-pressed={categoryTypeFilter === tVal}
+                                                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                                        categoryTypeFilter === tVal
+                                                            ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-2xs'
+                                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                                                    }`}
+                                                >
+                                                    {tLabel}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <label htmlFor="schedule-category-search" className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                            <span className="hidden lg:inline">Cari nomor</span>
+                                            <span className="relative block">
+                                            <input
+                                                id="schedule-category-search"
+                                                type="text"
+                                                value={categorySearch}
+                                                onChange={(e) => setCategorySearch(e.target.value)}
+                                                placeholder="Cari nomor tanding..."
+                                                className="h-9 rounded-lg border border-slate-300 bg-slate-50 px-3 pl-8 text-xs text-slate-900 placeholder-slate-500 focus:border-[#c2272d] focus:outline-2 focus:outline-offset-1 focus:outline-[#c2272d] dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-400"
+                                            />
+                                                <i className="fa-solid fa-magnifying-glass pointer-events-none absolute left-3 top-3 text-[10px] text-slate-500" aria-hidden="true" />
+                                            </span>
+                                        </label>
+                                    </div>
                                 </div>
 
-                                <div className="mt-3 flex gap-2 overflow-x-auto pb-1.5 pt-0.5 scrollbar-thin">
-                                    {categories.map((cat) => {
+                                <div className="flex gap-2 overflow-x-auto pb-1.5 pt-0.5 scrollbar-thin">
+                                    {filteredCategories.slice(0, 30).map((cat) => {
                                         const isEmbu = cat.type === 'embu';
                                         const isDraggingThis = draggedCategory?.id === cat.id;
                                         return (
-                                            <div
+                                            <button
                                                 key={cat.id}
+                                                type="button"
                                                 draggable={canManageSchedule}
                                                 onDragStart={(e) => canManageSchedule && handleCategoryDragStart(e, cat.id, cat.name)}
                                                 onDragEnd={handleCategoryDragEnd}
                                                 onClick={() => canManageSchedule && openMoveCategoryModal(cat.id)}
+                                                disabled={!canManageSchedule}
+                                                aria-label={`Pindahkan nomor pertandingan ${cat.name}`}
                                                 className={`group shrink-0 rounded-xl border px-3 py-2 text-xs transition select-none ${
                                                     isDraggingThis
                                                         ? 'border-[#c0392b] bg-[#fff5f2] ring-2 ring-[#c0392b]/20 shadow-md'
@@ -893,9 +1003,14 @@ export default function Schedule({
                                                         </span>
                                                     )}
                                                 </div>
-                                            </div>
+                                            </button>
                                         );
                                     })}
+                                    {filteredCategories.length > 30 && (
+                                        <div className="shrink-0 flex items-center px-3 text-[11px] text-slate-400 italic">
+                                            +{filteredCategories.length - 30} nomor lainnya. Ketik di pencarian untuk memfilter.
+                                        </div>
+                                    )}
                                 </div>
                             </section>
                         )}
@@ -920,7 +1035,7 @@ export default function Schedule({
                                         <button
                                             type="button"
                                             onClick={() => unscheduleMatch(selectedMatch.id)}
-                                            disabled={Boolean(processingMatchId)}
+                                            disabled={!canEditBoard}
                                             className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400 bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-50"
                                         >
                                             <i className="fa-solid fa-arrow-rotate-left text-[11px]" />
@@ -938,76 +1053,87 @@ export default function Schedule({
                             </div>
                         )}
 
-                        {unscheduledMatches.length > 0 && (
-                            <section className="rounded-2xl border border-amber-300 bg-amber-50/60 p-4 shadow-sm">
+                        {(summary.unscheduled_matches > 0 || unscheduledMatches.length > 0) && (
+                            <section className="rounded-2xl border border-amber-300 bg-amber-50/60 dark:border-amber-800/80 dark:bg-amber-950/20 p-4 shadow-2xs">
                                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                     <div className="flex items-center gap-2.5">
-                                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-800 font-bold">
+                                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold">
                                             <i className="fa-solid fa-calendar-xmark text-sm" />
                                         </span>
                                         <div>
-                                            <h3 className="text-xs sm:text-sm font-bold text-amber-950">
-                                                Antrean Belum Terjadwal ({unscheduledMatches.length} Partai)
+                                            <h3 className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-200">
+                                                Antrean Belum Terjadwal ({summary.unscheduled_matches || unscheduledMatches.length} Partai)
                                             </h3>
-                                            <p className="text-[11px] text-amber-800">
-                                                Partai yang dilepas atau belum memiliki slot. Pilih partai di bawah, lalu klik slot kosong pada tabel.
+                                            <p className="text-[11px] text-amber-800 dark:text-amber-400">
+                                                Partai yang dilepas atau belum memiliki slot waktu. Pilih partai di bawah, lalu klik slot kosong pada tabel.
                                             </p>
                                         </div>
                                     </div>
                                     <button
                                         type="button"
                                         onClick={() => setShowUnscheduledPanel(!showUnscheduledPanel)}
-                                        className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 shadow-2xs"
+                                        aria-expanded={showUnscheduledPanel}
+                                        aria-controls="unscheduled-match-queue"
+                                        className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 shadow-2xs cursor-pointer"
                                     >
-                                        <span>{showUnscheduledPanel ? 'Tutup Antrean' : 'Buka Antrean (' + unscheduledMatches.length + ')'}</span>
+                                        <span>{showUnscheduledPanel ? 'Tutup Antrean' : 'Buka Antrean (' + (summary.unscheduled_matches || unscheduledMatches.length) + ')'}</span>
                                         <i className={`fa-solid fa-chevron-down text-[10px] transition-transform ${showUnscheduledPanel ? 'rotate-180' : ''}`} />
                                     </button>
                                 </div>
 
                                 {showUnscheduledPanel && (
-                                    <div className="mt-4 grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 max-h-72 overflow-y-auto p-1">
-                                        {unscheduledMatches.map((m) => {
-                                            const isSel = selectedMatchId === m.id;
-                                            return (
-                                                <div
-                                                    key={m.id}
-                                                    className={`flex flex-col justify-between rounded-xl border p-3 transition ${isSel ? 'border-[#c0392b] bg-[#fff5f2] ring-2 ring-[#c0392b]/20 shadow-xs' : 'border-amber-200 bg-white hover:border-amber-300'}`}
-                                                >
-                                                    <div>
-                                                        <div className="flex items-center justify-between text-[10px] font-bold">
-                                                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Partai #{m.sequence}</span>
-                                                            <span className="uppercase text-gray-500">{m.category_type}</span>
+                                    <>
+                                        {(summary.unscheduled_matches || 0) > unscheduledMatches.length && (
+                                            <p className="mt-3 rounded-lg bg-amber-100/70 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-300 font-medium">
+                                                <i className="fa-solid fa-circle-info mr-1.5" />
+                                                Menampilkan {unscheduledMatches.length} partai pertama dari total {summary.unscheduled_matches} partai belum terjadwal. Anda dapat menggunakan tombol <strong>&quot;Generate Jadwal&quot;</strong> di atas untuk menyusun seluruh partai otomatis ke gelanggang.
+                                            </p>
+                                        )}
+                                        <div id="unscheduled-match-queue" className="mt-3 grid max-h-72 gap-2.5 overflow-y-auto p-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
+                                            {unscheduledMatches.map((m) => {
+                                                const isSel = selectedMatchId === m.id;
+                                                return (
+                                                    <div
+                                                        key={m.id}
+                                                        className={`flex flex-col justify-between rounded-xl border p-3 transition ${isSel ? 'border-[#c0392b] bg-[#fff5f2] ring-2 ring-[#c0392b]/20 shadow-xs' : 'border-amber-200 bg-white hover:border-amber-300'}`}
+                                                    >
+                                                        <div>
+                                                            <div className="flex items-center justify-between text-[10px] font-bold">
+                                                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Partai #{m.sequence}</span>
+                                                                <span className="uppercase text-gray-500">{m.category_type}</span>
+                                                            </div>
+                                                            <p className="mt-1 font-bold text-xs text-[#17120f]">{m.category_name}</p>
+                                                            <p className="text-[11px] text-gray-600">{m.round_label}</p>
+                                                            {m.contingent_name && (
+                                                                <p className="mt-1 text-[11px] font-semibold text-[#8b651e] flex items-center gap-1">
+                                                                    <i className="fa-solid fa-flag text-[9px]" />
+                                                                    <span className="truncate">{m.contingent_name}</span>
+                                                                </p>
+                                                            )}
+                                                            {m.athlete_name ? (
+                                                                <p className="text-[11px] text-[#4f4740] flex items-center gap-1">
+                                                                    <i className="fa-solid fa-user text-[9px] text-[#8c827a]" />
+                                                                    <span className="truncate">{m.athlete_name}</span>
+                                                                </p>
+                                                            ) : (
+                                                                <p className="mt-1 text-[11px] text-gray-700 italic truncate">{m.participant || 'Menunggu kenshi'}</p>
+                                                            )}
                                                         </div>
-                                                        <p className="mt-1 font-bold text-xs text-[#17120f]">{m.category_name}</p>
-                                                        <p className="text-[11px] text-gray-600">{m.round_label}</p>
-                                                        {m.contingent_name && (
-                                                            <p className="mt-1 text-[11px] font-semibold text-[#8b651e] flex items-center gap-1">
-                                                                <i className="fa-solid fa-flag text-[9px]" />
-                                                                <span className="truncate">{m.contingent_name}</span>
-                                                            </p>
-                                                        )}
-                                                        {m.athlete_name ? (
-                                                            <p className="text-[11px] text-[#4f4740] flex items-center gap-1">
-                                                                <i className="fa-solid fa-user text-[9px] text-[#8c827a]" />
-                                                                <span className="truncate">{m.athlete_name}</span>
-                                                            </p>
-                                                        ) : (
-                                                            <p className="mt-1 text-[11px] text-gray-700 italic truncate">{m.participant || 'Menunggu kenshi'}</p>
+                                                        {canManageSchedule && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isMutatingSchedule || m.is_schedule_locked}
+                                                                onClick={() => setSelectedMatchId(isSel ? null : m.id)}
+                                                                className={`mt-2.5 w-full rounded-lg py-1.5 text-xs font-bold transition cursor-pointer ${isSel ? 'bg-[#c0392b] text-white' : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}
+                                                            >
+                                                                {isSel ? 'Batalkan Pilihan' : 'Pilih untuk Dijadwalkan'}
+                                                            </button>
                                                         )}
                                                     </div>
-                                                    {canManageSchedule && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setSelectedMatchId(isSel ? null : m.id)}
-                                                            className={`mt-2.5 w-full rounded-lg py-1.5 text-xs font-bold transition ${isSel ? 'bg-[#c0392b] text-white' : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}
-                                                        >
-                                                            {isSel ? 'Batalkan Pilihan' : 'Pilih untuk Dijadwalkan'}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </>
                                 )}
                             </section>
                         )}
@@ -1021,33 +1147,39 @@ export default function Schedule({
                         ) : matches.length === 0 ? (
                             <div className="rounded-2xl border border-[#ded5ca] bg-white p-8 text-center space-y-4 shadow-sm">
                                 <EmptyState
-                                    icon="fa-wand-magic-sparkles"
+                                    icon="fa-calendar-plus"
                                     title="Jadwal belum digenerate"
                                     description="Partai pertandingan belum teralokasi ke court dan sesi pertandingan. Anda dapat menyusun jadwal otomatis sekarang."
                                 />
                                 {canManageSchedule && (
                                     <div className="flex justify-center pt-2">
-                                        <button
+                                        <Button
+                                            pill
+                                            variant="primary"
+                                            size="lg"
                                             type="button"
-                                            onClick={handleGenerateSchedule}
-                                            disabled={isGeneratingSchedule}
-                                            className="inline-flex items-center gap-2 rounded-xl bg-[#17120f] px-5 py-3 text-sm font-bold text-[#f0c060] shadow-md hover:bg-black transition cursor-pointer disabled:opacity-50"
+                                            onClick={openGenerateConfirmation}
+                                            disabled={!canGenerateSchedule || !scheduleBoard}
+                                            loading={isGeneratingSchedule}
+                                            iconLeft={<i className="fa-solid fa-calendar-plus" aria-hidden="true" />}
                                         >
-                                            <i className={`fa-solid ${isGeneratingSchedule ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`} />
-                                            {isGeneratingSchedule ? 'Menyusun Jadwal...' : 'Generate Jadwal Otomatis Sekarang'}
-                                        </button>
+                                            Generate Jadwal Otomatis Sekarang
+                                        </Button>
                                     </div>
                                 )}
                             </div>
                         ) : (
                             <div className="space-y-5">
                                 {sessions.map((session) => {
-                                    const slots = sessionSlots(session, duration);
+                                    const slots = slotsBySession.get(session.id) || [];
                                     const breakAfter = session.break_after || breaks.find((b) => b.date === session.date && b.start_time >= session.end_time);
 
                                     return (
                                         <Fragment key={session.id}>
-                                            <section className="overflow-hidden rounded-2xl border border-[#e8e1d8] bg-white shadow-sm">
+                                            <section
+                                                className="overflow-hidden rounded-2xl border border-[#e8e1d8] bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+                                                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 900px' }}
+                                            >
                                                 <div className="flex flex-col gap-2 border-b border-[#e8e1d8] bg-[#f8f6f2] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                                                     <div>
                                                         <div className="flex flex-wrap items-center gap-2">
@@ -1080,7 +1212,11 @@ export default function Schedule({
                                                                         if (!canManageSchedule || !draggedCategory) return;
                                                                         event.preventDefault();
                                                                         event.dataTransfer.dropEffect = 'move';
-                                                                        setDropTarget(`court-header:${court.id}`);
+                                                                    }}
+                                                                    onDragEnter={() => {
+                                                                        if (canManageSchedule && draggedCategory) {
+                                                                            setDropTarget(`court-header:${court.id}`);
+                                                                        }
                                                                     }}
                                                                     onDragLeave={() => {
                                                                         if (dropTarget === `court-header:${court.id}`) setDropTarget(null);
@@ -1128,37 +1264,110 @@ export default function Schedule({
                                                         })}
                                                     </div>
 
-                                                    {slots.map((startTime) => (
-                                                        <div key={`${session.id}:${startTime}`} className="grid border-b border-[#eee8e0] last:border-b-0" style={{ gridTemplateColumns }}>
-                                                            <div className="sticky left-0 z-10 flex min-h-32 flex-col items-center justify-center border-r border-[#e8e1d8] bg-[#fbfaf8] px-2 py-3">
-                                                                <span className="text-sm font-bold text-[#17120f]">{startTime}</span>
-                                                                <span className="mt-1 text-[10px] font-semibold text-[#9b9188]">{minutesToTime(timeToMinutes(startTime) + duration)}</span>
-                                                            </div>
-                                                            {courts.map((court) => {
-                                                                const key = slotKey(session.id, startTime, court.id);
-                                                                const match = matchesBySlot.get(key);
-                                                                const isActiveDropTarget = dropTarget === key;
+                                                    {slots.map((startTime) => {
+                                                        const protectedBreak = protectedSlotsBySession.get(session.id)?.get(startTime);
+                                                        if (protectedBreak && !courts.some((court) => matchesBySlot.has(slotKey(session.id, startTime, court.id)))) {
+                                                            return (
+                                                                <div key={startTime} className="flex gap-4 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                                                                    <time className="tabular-nums">{startTime}</time>
+                                                                    <span>{protectedBreak.name} · Slot ditutup</span>
+                                                                </div>
+                                                            );
+                                                        }
+                                                        return (
+                                                            <div key={`${session.id}:${startTime}`} className="grid border-b border-[#eee8e0] last:border-b-0" style={{ gridTemplateColumns }}>
+                                                                <div className="sticky left-0 z-10 flex min-h-32 flex-col items-center justify-center border-r border-[#e8e1d8] bg-[#fbfaf8] px-2 py-3">
+                                                                    <span className="text-sm font-bold text-[#17120f]">{startTime}</span>
+                                                                    <span className="mt-1 text-[10px] font-semibold text-[#9b9188]">{minutesToTime(timeToMinutes(startTime) + duration)}</span>
+                                                                </div>
+                                                                {courts.map((court) => {
+                                                                    const key = slotKey(session.id, startTime, court.id);
+                                                                    const match = matchesBySlot.get(key);
+                                                                    const isActiveDropTarget = dropTarget === key;
 
-                                                                if (match) {
-                                                                    const canSwapWithSelected = canManageSchedule
-                                                                        && selectedMatch
-                                                                        && selectedMatch.id !== match.id;
+                                                                    if (match) {
+                                                                        const canSwapWithSelected = canEditBoard && !protectedBreak && !match.is_schedule_locked
+                                                                            && selectedMatch
+                                                                            && selectedMatch.id !== match.id;
+
+                                                                        return (
+                                                                            <div
+                                                                                key={court.id}
+                                                                                onDragOver={(event) => {
+                                                                                    if (!canEditBoard || protectedBreak) return;
+                                                                                    if (!draggedCategory && selectedMatch?.id === match.id) return;
+
+                                                                                    event.preventDefault();
+                                                                                    event.dataTransfer.dropEffect = 'move';
+                                                                                }}
+                                                                                onDragEnter={() => {
+                                                                                    if (canEditBoard && !protectedBreak && (draggedCategory || selectedMatch?.id !== match.id)) {
+                                                                                        setDropTarget(key);
+                                                                                    }
+                                                                                }}
+                                                                                onDrop={(event) => handleDrop(event, session, court, startTime, match.id)}
+                                                                                className={`relative min-h-32 border-r border-[#eee8e0] p-2.5 transition last:border-r-0 ${
+                                                                                    filterClashOnly && match.clash_type === 'none' ? 'opacity-30 grayscale-[50%]' : ''
+                                                                                } ${isActiveDropTarget ? 'bg-amber-50 ring-2 ring-inset ring-[#d4a843]' : ''}`}
+                                                                            >
+                                                                                {isActiveDropTarget && draggedCategory && (
+                                                                                    <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-center gap-1.5 rounded-lg bg-[#8b651e] px-2 py-1.5 text-center text-[11px] font-bold text-white shadow-md" aria-live="polite">
+                                                                                        <i className="fa-solid fa-arrow-down" aria-hidden="true" />
+                                                                                        Mulai di {court.name}, {startTime}
+                                                                                    </div>
+                                                                                )}
+                                                                                {isActiveDropTarget && !draggedCategory && selectedMatch?.id !== match.id && (
+                                                                                    <div className="pointer-events-none absolute inset-x-4 top-4 z-10 flex items-center justify-center gap-1.5 rounded-lg bg-[#8b651e] px-2 py-1.5 text-center text-[11px] font-bold text-white shadow-sm" aria-live="polite">
+                                                                                        <i className="fa-solid fa-right-left" aria-hidden="true" />
+                                                                                        Lepaskan untuk menukar partai
+                                                                                    </div>
+                                                                                )}
+                                                                                <MatchCard
+                                                                                    match={match}
+                                                                                    canManage={canManageSchedule}
+                                                                                    isSelected={selectedMatch?.id === match.id}
+                                                                                    isProcessing={processingMatchId === match.id || processingCategoryId === match.category_id}
+                                                                                    mutationPending={isMutatingSchedule}
+                                                                                    onSelect={(matchId) => setSelectedMatchId((current) => current === matchId ? null : matchId)}
+                                                                                    onUnschedule={unscheduleMatch}
+                                                                                    onDragStart={handleDragStart}
+                                                                                    onDragEnd={() => {
+                                                                                        setDraggedMatchId(null);
+                                                                                        setDropTarget(null);
+                                                                                    }}
+                                                                                    onCategoryDragStart={handleCategoryDragStart}
+                                                                                    onCategoryDragEnd={handleCategoryDragEnd}
+                                                                                    onOpenMoveCategoryModal={openMoveCategoryModal}
+                                                                                />
+                                                                                {canSwapWithSelected && (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => moveMatch(selectedMatch.id, session, court, startTime, match.id)}
+                                                                                        disabled={!canEditBoard}
+                                                                                        className="mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#d4a843] bg-[#fffaf0] px-3 py-2 text-xs font-bold text-[#8b651e] transition hover:bg-[#fff3d5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:cursor-wait disabled:opacity-60 sm:min-h-10"
+                                                                                    >
+                                                                                        <i className="fa-solid fa-right-left" aria-hidden="true" />
+                                                                                        Tukar dengan partai terpilih
+                                                                                    </button>
+                                                                                )}
+                                                                            </div>
+                                                                        );
+                                                                    }
 
                                                                     return (
                                                                         <div
                                                                             key={court.id}
                                                                             onDragOver={(event) => {
-                                                                                if (!canManageSchedule) return;
-                                                                                if (!draggedCategory && selectedMatch?.id === match.id) return;
+                                                                                if (!canEditBoard || protectedBreak) {
+                                                                                    return;
+                                                                                }
 
                                                                                 event.preventDefault();
                                                                                 event.dataTransfer.dropEffect = 'move';
-                                                                                setDropTarget(key);
                                                                             }}
-                                                                            onDrop={(event) => handleDrop(event, session, court, startTime, match.id)}
-                                                                            className={`relative min-h-32 border-r border-[#eee8e0] p-2.5 transition last:border-r-0 ${
-                                                                                filterClashOnly && match.clash_type === 'none' ? 'opacity-30 grayscale-[50%]' : ''
-                                                                            } ${isActiveDropTarget ? 'bg-amber-50 ring-2 ring-inset ring-[#d4a843]' : ''}`}
+                                                                            onDragEnter={() => canEditBoard && !protectedBreak && setDropTarget(key)}
+                                                                            onDrop={(event) => handleDrop(event, session, court, startTime)}
+                                                                            className={`relative min-h-32 border-r border-[#eee8e0] p-2.5 transition last:border-r-0 ${isActiveDropTarget ? 'bg-amber-50' : ''}`}
                                                                         >
                                                                             {isActiveDropTarget && draggedCategory && (
                                                                                 <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-center gap-1.5 rounded-lg bg-[#8b651e] px-2 py-1.5 text-center text-[11px] font-bold text-white shadow-md" aria-live="polite">
@@ -1166,87 +1375,30 @@ export default function Schedule({
                                                                                     Mulai di {court.name}, {startTime}
                                                                                 </div>
                                                                             )}
-                                                                            {isActiveDropTarget && !draggedCategory && selectedMatch?.id !== match.id && (
-                                                                                <div className="pointer-events-none absolute inset-x-4 top-4 z-10 flex items-center justify-center gap-1.5 rounded-lg bg-[#8b651e] px-2 py-1.5 text-center text-[11px] font-bold text-white shadow-sm" aria-live="polite">
-                                                                                    <i className="fa-solid fa-right-left" aria-hidden="true" />
-                                                                                    Lepaskan untuk menukar partai
-                                                                                </div>
-                                                                            )}
-                                                                            <MatchCard
-                                                                                match={match}
-                                                                                canManage={canManageSchedule}
-                                                                                isSelected={selectedMatch?.id === match.id}
-                                                                                isProcessing={processingMatch?.id === match.id || processingCategoryId === match.category_id}
-                                                                                onSelect={(matchId) => setSelectedMatchId((current) => current === matchId ? null : matchId)}
-                                                                                onUnschedule={unscheduleMatch}
-                                                                                onDragStart={handleDragStart}
-                                                                                onDragEnd={() => {
-                                                                                    setDraggedMatchId(null);
-                                                                                    setDropTarget(null);
-                                                                                }}
-                                                                                onCategoryDragStart={handleCategoryDragStart}
-                                                                                onCategoryDragEnd={handleCategoryDragEnd}
-                                                                                onOpenMoveCategoryModal={openMoveCategoryModal}
-                                                                            />
-                                                                            {canSwapWithSelected && (
+                                                                            {selectedMatch && canEditBoard && !protectedBreak ? (
                                                                                 <button
                                                                                     type="button"
-                                                                                    onClick={() => moveMatch(selectedMatch.id, session, court, startTime, match.id)}
-                                                                                    disabled={Boolean(processingMatchId)}
-                                                                                    className="mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#d4a843] bg-[#fffaf0] px-3 py-2 text-xs font-bold text-[#8b651e] transition hover:bg-[#fff3d5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:cursor-wait disabled:opacity-60 sm:min-h-10"
+                                                                                    onClick={() => moveMatch(selectedMatch.id, session, court, startTime)}
+                                                                                    disabled={!canEditBoard}
+                                                                                    className="flex h-full min-h-27 w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#d4a843] bg-[#fffaf0] px-3 text-center text-xs font-bold text-[#8b651e] transition hover:bg-[#fff3d5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:cursor-wait disabled:opacity-60"
                                                                                 >
-                                                                                    <i className="fa-solid fa-right-left" aria-hidden="true" />
-                                                                                    Tukar dengan partai terpilih
+                                                                                    <i className="fa-solid fa-arrow-down mb-2 text-sm" />
+                                                                                    Pindahkan partai ke {court.name}, {startTime}
                                                                                 </button>
+                                                                            ) : (
+                                                                                <div className="flex h-full min-h-27 items-center justify-center rounded-xl border border-dashed border-[#ddd5cc] text-xs font-medium text-[#b0a79e]">
+                                                                                    {protectedBreak ? 'Jeda resmi' : draggedCategory ? `Tarik ke sini untuk mulai pukul ${startTime}` : 'Slot kosong'}
+                                                                                </div>
                                                                             )}
                                                                         </div>
                                                                     );
-                                                                }
-
-                                                                return (
-                                                                    <div
-                                                                        key={court.id}
-                                                                        onDragOver={(event) => {
-                                                                            if (!canManageSchedule) {
-                                                                                return;
-                                                                            }
-
-                                                                            event.preventDefault();
-                                                                            event.dataTransfer.dropEffect = 'move';
-                                                                            setDropTarget(key);
-                                                                        }}
-                                                                        onDrop={(event) => handleDrop(event, session, court, startTime)}
-                                                                        className={`relative min-h-32 border-r border-[#eee8e0] p-2.5 transition last:border-r-0 ${isActiveDropTarget ? 'bg-amber-50' : ''}`}
-                                                                    >
-                                                                        {isActiveDropTarget && draggedCategory && (
-                                                                            <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-center gap-1.5 rounded-lg bg-[#8b651e] px-2 py-1.5 text-center text-[11px] font-bold text-white shadow-md" aria-live="polite">
-                                                                                <i className="fa-solid fa-arrow-down" aria-hidden="true" />
-                                                                                Mulai di {court.name}, {startTime}
-                                                                            </div>
-                                                                        )}
-                                                                        {selectedMatch && canManageSchedule ? (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => moveMatch(selectedMatch.id, session, court, startTime)}
-                                                                                disabled={Boolean(processingMatchId)}
-                                                                                className="flex h-full min-h-27 w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#d4a843] bg-[#fffaf0] px-3 text-center text-xs font-bold text-[#8b651e] transition hover:bg-[#fff3d5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:cursor-wait disabled:opacity-60"
-                                                                            >
-                                                                                <i className="fa-solid fa-arrow-down mb-2 text-sm" />
-                                                                                Pindahkan partai ke {court.name}, {startTime}
-                                                                            </button>
-                                                                        ) : (
-                                                                            <div className="flex h-full min-h-27 items-center justify-center rounded-xl border border-dashed border-[#ddd5cc] text-xs font-medium text-[#b0a79e]">
-                                                                                {draggedCategory ? `Tarik ke sini untuk mulai pukul ${startTime}` : 'Slot kosong'}
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    ))}
+                                                                })}
+                                                            </div>
+                                                        );
+                                                    })}
 
                                                     {breakAfter && (
-                                                        <div className="grid border-t-2 border-amber-300 bg-gradient-to-r from-amber-100/90 via-orange-100/70 to-amber-100/90" style={{ gridTemplateColumns }}>
+                                                        <div className="grid border-t-2 border-amber-300 bg-amber-100" style={{ gridTemplateColumns }}>
                                                             <div className="sticky left-0 z-10 flex min-h-16 flex-col items-center justify-center border-r border-amber-300 bg-amber-100/95 px-2 py-2">
                                                                 <span className="text-xs font-black text-amber-950">{breakAfter.start_time}</span>
                                                                 <span className="text-[10px] font-bold text-amber-800">{breakAfter.end_time}</span>
@@ -1283,66 +1435,47 @@ export default function Schedule({
                                             </div>
                                         </section>
 
-                                        {breakAfter && (
-                                            <div className="relative my-4 overflow-hidden rounded-2xl border border-amber-300/90 bg-gradient-to-r from-amber-50 via-orange-50/70 to-amber-50 p-4 sm:p-5 shadow-xs">
-                                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                                                    <div className="flex items-center gap-3.5">
-                                                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-800 shadow-2xs ring-1 ring-amber-400/40">
-                                                            <i className="fa-solid fa-mug-hot text-xl text-amber-700" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex flex-wrap items-center gap-2">
-                                                                <span className="inline-flex items-center gap-1 rounded-md bg-amber-200/80 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-950">
-                                                                    <i className="fa-solid fa-pause text-[9px]" /> Jeda Resmi
-                                                                </span>
-                                                                <h3 className="text-base font-bold text-amber-950">
-                                                                    {breakAfter.name || 'ISHOMA (Istirahat, Sholat, Makan)'}
-                                                                </h3>
-                                                                {breakAfter.duration_minutes && (
-                                                                    <span className="rounded-full bg-amber-200/70 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                                                        {breakAfter.duration_minutes} Menit
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-amber-800 font-medium">
-                                                                Waktu istirahat resmi antar sesi pertandingan. Seluruh gelanggang (court) dan panitera rehat sementara.
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex items-center gap-2 sm:self-center">
-                                                        <div className="rounded-xl border border-amber-300 bg-white/95 px-4 py-2 text-center shadow-2xs backdrop-blur-xs">
-                                                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700">Waktu Istirahat</div>
-                                                            <div className="font-mono text-base font-black text-amber-950">
-                                                                {breakAfter.start_time} – {breakAfter.end_time} <span className="text-xs font-semibold text-amber-700">WIB</span>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        )}
                                     </Fragment>
                                 );
                             })}
                             </div>
                         )}
-                    </>
+                            </>
+                        ) : (
+                            <ScheduleBoardError />
+                        )}
+                    </Deferred>
                 )}
             </div>
 
+            <AlertConfirm
+                isOpen={confirmGenerate}
+                title="Susun ulang jadwal draft?"
+                message={`Partai dari bagan draft di ${activeEvent?.name || 'event ini'} akan dijadwalkan ulang. Semua Pool dan Penyisihan ditempatkan lebih dulu, lalu Final setelah jeda minimum event. Jeda resmi pada rundown tetap berlaku.`}
+                confirmText="Susun ulang jadwal"
+                variant="warning"
+                error={clientErrors[0]}
+                isLoading={isGeneratingSchedule}
+                onConfirm={handleGenerateSchedule}
+                onCancel={() => { if (!isGeneratingSchedule) { setConfirmGenerate(false); setClientErrors([]); } }}
+            />
+
             {/* Modal Pindah Nomor Pertandingan */}
-            <Modal
+            {moveCategoryModal.isOpen && <Modal
                 isOpen={moveCategoryModal.isOpen}
-                onClose={() => setMoveCategoryModal({ isOpen: false, categoryId: null })}
+                onClose={() => { if (!isMutatingSchedule) setMoveCategoryModal({ isOpen: false, categoryId: null }); }}
                 title="Pindahkan Nomor Pertandingan ke Gelanggang Lain"
                 subtitle="Seluruh partai dalam nomor pertandingan ini akan dipindahkan ke gelanggang tujuan dan jadwalnya disesuaikan secara otomatis."
                 size="lg"
             >
                 <div className="space-y-4">
+                    {clientErrors.length > 0 && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{clientErrors.join(' ')}</p>}
                     <div>
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                        <label htmlFor="schedule-category" className="block text-xs font-bold text-slate-700 dark:text-slate-200">
                             Pilih Nomor Pertandingan
                         </label>
                         <select
+                            id="schedule-category"
                             value={selectedCategoryInModal?.id || ''}
                             onChange={(e) => {
                                 const catId = e.target.value;
@@ -1351,7 +1484,7 @@ export default function Schedule({
                                 setModalTargetCourtId(initialTargetCourt);
                                 setMoveCategoryModal(prev => ({ ...prev, categoryId: catId }));
                             }}
-                            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-[#c0392b] focus:ring-[#c0392b]"
+                            className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-[#c0392b] focus:ring-[#c0392b] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         >
                             {categories.map((cat) => (
                                 <option key={cat.id} value={cat.id}>
@@ -1381,13 +1514,14 @@ export default function Schedule({
                     )}
 
                     <div>
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                        <label htmlFor="schedule-target-court" className="block text-xs font-bold text-slate-700 dark:text-slate-200">
                             Gelanggang (Court) Tujuan
                         </label>
                         <select
+                            id="schedule-target-court"
                             value={modalTargetCourtId}
                             onChange={(e) => setModalTargetCourtId(e.target.value)}
-                            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-[#c0392b] focus:ring-[#c0392b]"
+                            className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-[#c0392b] focus:ring-[#c0392b] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         >
                             {courts.map((c) => (
                                 <option key={c.id} value={c.id}>
@@ -1397,12 +1531,12 @@ export default function Schedule({
                         </select>
                     </div>
 
-                    <div>
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <fieldset>
+                        <legend className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-200">
                             Mode Penempatan Jadwal
-                        </label>
+                        </legend>
                         <div className="space-y-2">
-                            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer">
+                            <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
                                 <input
                                     type="radio"
                                     name="modalPlacementMode"
@@ -1412,11 +1546,11 @@ export default function Schedule({
                                     className="mt-0.5 text-[#c0392b] focus:ring-[#c0392b]"
                                 />
                                 <div className="text-xs">
-                                    <p className="font-bold text-slate-900">Otomatis (Cari slot kosong pertama) — Rekomendasi</p>
-                                    <p className="text-slate-600 mt-0.5">Sistem mencari slot berurutan paling awal yang tersedia tanpa bentrok jadwal atau jeda istirahat atlet.</p>
+                                    <p className="font-bold text-slate-900 dark:text-white">Otomatis, cari slot kosong pertama (rekomendasi)</p>
+                                    <p className="mt-0.5 text-slate-600 dark:text-slate-300">Sistem mencari slot berurutan paling awal yang tersedia tanpa bentrok jadwal atau jeda istirahat atlet.</p>
                                 </div>
                             </label>
-                            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer">
+                            <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
                                 <input
                                     type="radio"
                                     name="modalPlacementMode"
@@ -1426,16 +1560,17 @@ export default function Schedule({
                                     className="mt-0.5 text-[#c0392b] focus:ring-[#c0392b]"
                                 />
                                 <div className="text-xs">
-                                    <p className="font-bold text-slate-900">Setelah partai terakhir di gelanggang tujuan</p>
-                                    <p className="text-slate-600 mt-0.5">Menyambung langsung setelah pertandingan terakhir yang telah dijadwalkan pada gelanggang tujuan.</p>
+                                    <p className="font-bold text-slate-900 dark:text-white">Setelah partai terakhir di gelanggang tujuan</p>
+                                    <p className="mt-0.5 text-slate-600 dark:text-slate-300">Menyambung langsung setelah pertandingan terakhir yang telah dijadwalkan pada gelanggang tujuan.</p>
                                 </div>
                             </label>
                         </div>
-                    </div>
+                    </fieldset>
                 </div>
                 <div className="mt-6 flex flex-col-reverse sm:flex-row items-center justify-end gap-2 border-t border-slate-100 pt-4">
                     <button
                         type="button"
+                        disabled={isMutatingSchedule}
                         onClick={() => setMoveCategoryModal({ isOpen: false, categoryId: null })}
                         className="w-full sm:w-auto rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                     >
@@ -1443,7 +1578,7 @@ export default function Schedule({
                     </button>
                     <button
                         type="button"
-                        disabled={!selectedCategoryInModal || !modalTargetCourtId || Boolean(processingCategoryId)}
+                        disabled={!selectedCategoryInModal || !modalTargetCourtId || !canEditBoard}
                         onClick={() => {
                             moveCategoryCourt(selectedCategoryInModal.id, modalTargetCourtId, {
                                 placement_mode: modalPlacementMode,
@@ -1464,7 +1599,7 @@ export default function Schedule({
                         )}
                     </button>
                 </div>
-            </Modal>
+            </Modal>}
         </AdminLayout>
     );
 }

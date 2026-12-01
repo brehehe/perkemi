@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\RegistrationStatus;
 use App\Models\Athlete;
 use App\Models\AthleteMatchCategoryEntry;
 use App\Models\Contingent;
@@ -49,6 +50,10 @@ test('match groups page shows only the selected event and registration data', fu
         'event_id' => $event->id, 'name' => 'Embu Beregu', 'type' => 'embu',
         'gender' => 'mixed', 'capacity' => 16, 'max_athletes_per_team' => 1, 'is_active' => true,
     ]);
+    $unparticipatedCategory = EventMatchCategory::create([
+        'event_id' => $event->id, 'name' => 'Randori Dewasa', 'type' => 'randori',
+        'gender' => 'male', 'capacity' => 16, 'is_active' => true,
+    ]);
     $technique = Technique::create(['name' => 'Teknik Tim', 'order' => 1, 'is_active' => true]);
     $entry = AthleteMatchCategoryEntry::create([
         'event_id' => $event->id, 'athlete_id' => $athlete->id,
@@ -71,8 +76,15 @@ test('match groups page shows only the selected event and registration data', fu
             ->has('eventOptions', 1)
             ->has('registrations', 1)
             ->where('registration.id', $registration->id)
-            ->where('athletes.0.match_category_entries.0.team_number', 2)
-            ->where('teamTechniques.0.technique.name', 'Teknik Tim'));
+            ->missing('categories')
+            ->missing('allCategories')
+            ->where('canManageRegistration', true)
+            ->reloadOnly('allCategories', fn (Assert $options) => $options->has('allCategories', 2))
+            ->loadDeferredProps('matchData', fn (Assert $data) => $data
+                ->has('categories', 1)
+                ->where('categories.0.name', 'Embu Beregu')
+                ->where('athletes.0.match_category_entries.0.team_number', 2)
+                ->where('teamTechniques.0.technique.name', 'Teknik Tim')));
 
     $this->actingAs($staff)->get($url.'?registration_id='.$otherRegistration->id)->assertNotFound();
 
@@ -87,14 +99,13 @@ test('match groups page shows only the selected event and registration data', fu
 
 test('match groups page requires event management access', function () {
     config()->set('app.tenant_base_domain', 'localhost');
-    $viewer = User::factory()->create();
+    $unauthorized = User::factory()->create();
     $event = Event::create([
         'name' => 'Event Tertutup', 'slug' => 'event-tertutup', 'tenant_subdomain' => 'event-tertutup',
         'venue' => 'GOR A', 'city' => 'Surabaya', 'start_date' => '2026-12-01', 'end_date' => '2026-12-03',
     ]);
-    $event->users()->attach($viewer, ['access_role' => 'viewer']);
 
-    $this->actingAs($viewer)->get('http://event-tertutup.localhost/admin/pendaftaran/nomor-pertandingan')
+    $this->actingAs($unauthorized)->get('http://event-tertutup.localhost/admin/pendaftaran/nomor-pertandingan')
         ->assertForbidden();
 });
 
@@ -122,9 +133,18 @@ test('contingent account sees only its own match groups', function () {
     ]);
     $url = 'http://event-kontingen.localhost/admin/pendaftaran/nomor-pertandingan';
 
-    $this->actingAs($owner)->get($url)->assertInertia(fn (Assert $page) => $page
+    $res = $this->actingAs($owner)->get($url);
+    if ($res->status() !== 200) {
+        dump($res->status(), $res->headers->get('Location'), $res->getContent());
+    }
+    $res->assertInertia(fn (Assert $page) => $page
         ->component('Admin/Registration/MatchGroups')
         ->has('registrations', 1)
-        ->where('registration.id', $ownRegistration->id));
+        ->where('registration.id', $ownRegistration->id)
+        ->where('canManageRegistration', true));
+
+    $ownRegistration->update(['status' => RegistrationStatus::Verified]);
+    $this->actingAs($owner)->get($url)
+        ->assertInertia(fn (Assert $page) => $page->where('canManageRegistration', false));
     $this->actingAs($owner)->get($url.'?registration_id='.$otherRegistration->id)->assertNotFound();
 });

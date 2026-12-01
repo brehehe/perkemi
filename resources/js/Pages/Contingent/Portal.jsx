@@ -1,8 +1,10 @@
 import ContingentLayout from '@/Layouts/ContingentLayout';
 import SchoolFields, { schoolData, schoolDefaults } from '@/Components/UI/Forms/SchoolFields';
 import { AlertConfirm, Button, Input, Modal, Select, Textarea } from '@/Components/UI';
+import Pagination from '@/Components/UI/Navigation/Pagination';
+import Skeleton from '@/Components/UI/Feedback/Skeleton';
 import RandoriBracketTree from '@/Pages/Admin/Panitera/Partials/RandoriBracketTree';
-import { Link, router, useForm } from '@inertiajs/react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 const sectionMeta = {
@@ -81,7 +83,7 @@ function StatCard({ label, value, icon, tone = 'red' }) {
 
 function EventFilter({ portal, section }) {
     const event = portal?.event;
-    const eventOptions = portal?.event_options || [];
+    const eventOptions = (portal?.event_options || []).filter((option) => option.is_joined);
     if (!event) return null;
 
     const switchEvent = (eventId) => router.get(sectionPath[section] || '/kontingen/registrasi', { event_id: eventId }, {
@@ -1429,7 +1431,7 @@ const athleteDefaults = {
     home_address: '', dojo_name: '', kyu_dan: '', weight: '', height: '', bpjs_number: '', bpjs_status: '', profile_photo: null,
 };
 
-function AthletesSection({ athletes = [], kyus = [] }) {
+function AthletesSection({ athletes = [], kyus = [], total = athletes.length, search = '' }) {
     const [editing, setEditing] = useState(null);
     const [formOpen, setFormOpen] = useState(false);
     const [deleting, setDeleting] = useState(null);
@@ -1525,13 +1527,13 @@ function AthletesSection({ athletes = [], kyus = [] }) {
 
     return <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><p className="text-xs text-[#7d756d]"><strong className="text-[#1c1815]">{athletes.length}</strong> atlet master</p><p className="mt-1 text-[11px] text-[#918980]">Data dapat digunakan kembali saat mengikuti event berikutnya.</p></div>
+            <div><p className="text-xs text-[#7d756d]"><strong className="text-[#1c1815]">{total}</strong> atlet master</p><p className="mt-1 text-[11px] text-[#918980]">Data dapat digunakan kembali saat mengikuti event berikutnya.</p></div>
             <Button type="button" onClick={createAthlete} iconLeft={<i className="fa-solid fa-user-plus" />}>Tambah Atlet</Button>
         </div>
         {athletes.length ? <div className="overflow-hidden rounded-2xl border border-[#e6dfd6] bg-white shadow-sm"><div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-[#f8f5f1] text-[10px] uppercase tracking-[0.08em] text-[#7e766e]"><tr><th className="px-4 py-3">Atlet</th><th className="px-4 py-3">Gender</th><th className="px-4 py-3">Lahir</th><th className="px-4 py-3">Tingkat</th><th className="px-4 py-3">Riwayat Nomor</th><th className="px-4 py-3 text-right">Aksi</th></tr></thead><tbody className="divide-y divide-[#eee8e0]">{athletes.map((athlete) => {
             const categories = [...new Set((athlete.match_category_entries || []).map((entry) => entry.match_category?.name).filter(Boolean))];
             return <tr key={athlete.id} className="align-top hover:bg-[#fcfaf7]"><td className="px-4 py-3"><div className="flex items-center gap-3">{athlete.profile_photo_url ? <img src={athlete.profile_photo_url} alt={`Foto ${athlete.name}`} className="h-10 w-10 rounded-xl object-cover" /> : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#f7e9e4] font-bold text-[#b73528]">{athlete.name.slice(0, 2).toUpperCase()}</span>}<div><p className="font-bold">{athlete.name}</p><p className="mt-0.5 text-[10px] text-[#8c847d]">{athlete.kenshi_number || 'Nomor kenshi belum dilengkapi'}</p></div></div></td><td className="px-4 py-3">{athlete.gender === 'male' ? 'Putra' : 'Putri'}</td><td className="px-4 py-3">{athlete.birth_place || '-'}{athlete.birth_date ? `, ${formatDate(athlete.birth_date)}` : ''}</td><td className="px-4 py-3">{athlete.kyu_dan || '-'}</td><td className="px-4 py-3"><div className="flex max-w-md flex-wrap gap-1.5">{categories.length ? categories.map((category) => <span key={category} className="rounded-full border border-blue-100 bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-700">{category}</span>) : <span className="text-[#99918a]">Belum pernah dipilih</span>}</div></td><td className="px-4 py-3"><div className="flex justify-end gap-2"><Button type="button" size="sm" variant="outline" onClick={() => editAthlete(athlete)} iconLeft={<i className="fa-solid fa-pen" />}>Edit</Button><Button type="button" size="sm" variant="danger" onClick={() => { setDeleteError(''); setDeleting(athlete); }} aria-label={`Hapus ${athlete.name}`}><i className="fa-solid fa-trash" /></Button></div></td></tr>;
-        })}</tbody></table></div></div> : <EmptyState icon="fa-user-group" title="Belum ada atlet master" description="Tambahkan atlet sekali, lalu gunakan kembali datanya pada registrasi event mana pun." />}
+        })}</tbody></table></div></div> : <EmptyState icon="fa-user-group" title={search ? 'Pencarian tidak menemukan data' : 'Belum ada atlet master'} description={search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan atlet sekali, lalu gunakan kembali datanya pada registrasi event mana pun.'} />}
 
         <Modal isOpen={formOpen} onClose={closeForm} title={editing ? 'Edit Master Atlet' : 'Tambah Master Atlet'} subtitle="Data ini tidak terikat pada satu event." size="4xl" closeOnBackdrop={!form.processing} footer={<><Button type="button" variant="outline" onClick={closeForm} disabled={form.processing}>Batal</Button><Button type="submit" form="master-athlete-form" loading={form.processing}>{editing ? 'Simpan Perubahan' : 'Simpan Atlet'}</Button></>}>
             <form id="master-athlete-form" onSubmit={submit} className="space-y-5">
@@ -1601,7 +1603,7 @@ function AthletesSection({ athletes = [], kyus = [] }) {
 
 const officialDefaults = { name: '', role: '', gender: 'male', phone: '', email: '', notes: '' };
 
-function OfficialsSection({ officials = [] }) {
+function OfficialsSection({ officials = [], total = officials.length, search = '' }) {
     const [editing, setEditing] = useState(null);
     const [formOpen, setFormOpen] = useState(false);
     const [deleting, setDeleting] = useState(null);
@@ -1656,8 +1658,8 @@ function OfficialsSection({ officials = [] }) {
     };
 
     return <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs text-[#7d756d]"><strong className="text-[#1c1815]">{officials.length}</strong> official master</p><p className="mt-1 text-[11px] text-[#918980]">Tidak terikat event dan dapat dipilih kembali saat registrasi.</p></div><Button type="button" onClick={createOfficial} iconLeft={<i className="fa-solid fa-plus" />}>Tambah Official</Button></div>
-        {officials.length ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{officials.map((official) => <article key={official.id} className="rounded-2xl border border-[#e6dfd6] bg-white p-4 shadow-sm"><div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#fff4df] text-[#b17c13]"><i className="fa-solid fa-id-badge" /></span><div className="min-w-0 flex-1"><h2 className="truncate text-sm font-bold">{official.name}</h2><p className="mt-0.5 text-xs font-semibold text-[#c93629]">{official.role || 'Official'}</p></div></div><dl className="mt-4 space-y-2 border-t border-[#eee8e0] pt-3 text-xs"><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Telepon</dt><dd className="text-right font-semibold">{official.phone || '-'}</dd></div><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Email</dt><dd className="truncate text-right font-semibold">{official.email || '-'}</dd></div><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Gender</dt><dd className="text-right font-semibold">{official.gender === 'male' ? 'Putra' : 'Putri'}</dd></div></dl><div className="mt-4 flex justify-end gap-2 border-t border-[#eee8e0] pt-3"><Button type="button" size="sm" variant="outline" onClick={() => editOfficial(official)} iconLeft={<i className="fa-solid fa-pen" />}>Edit</Button><Button type="button" size="sm" variant="danger" onClick={() => { setDeleteError(''); setDeleting(official); }} aria-label={`Hapus ${official.name}`}><i className="fa-solid fa-trash" /></Button></div></article>)}</div> : <EmptyState icon="fa-id-badge" title="Belum ada official master" description="Tambahkan manajer, pelatih, medis, atau pendamping yang dapat digunakan pada seluruh event." />}
+        <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs text-[#7d756d]"><strong className="text-[#1c1815]">{total}</strong> official master</p><p className="mt-1 text-[11px] text-[#918980]">Tidak terikat event dan dapat dipilih kembali saat registrasi.</p></div><Button type="button" onClick={createOfficial} iconLeft={<i className="fa-solid fa-plus" />}>Tambah Official</Button></div>
+        {officials.length ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{officials.map((official) => <article key={official.id} className="rounded-2xl border border-[#e6dfd6] bg-white p-4 shadow-sm"><div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#fff4df] text-[#b17c13]"><i className="fa-solid fa-id-badge" /></span><div className="min-w-0 flex-1"><h2 className="truncate text-sm font-bold">{official.name}</h2><p className="mt-0.5 text-xs font-semibold text-[#c93629]">{official.role || 'Official'}</p></div></div><dl className="mt-4 space-y-2 border-t border-[#eee8e0] pt-3 text-xs"><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Telepon</dt><dd className="text-right font-semibold">{official.phone || '-'}</dd></div><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Email</dt><dd className="truncate text-right font-semibold">{official.email || '-'}</dd></div><div className="flex justify-between gap-3"><dt className="text-[#8b837b]">Gender</dt><dd className="text-right font-semibold">{official.gender === 'male' ? 'Putra' : 'Putri'}</dd></div></dl><div className="mt-4 flex justify-end gap-2 border-t border-[#eee8e0] pt-3"><Button type="button" size="sm" variant="outline" onClick={() => editOfficial(official)} iconLeft={<i className="fa-solid fa-pen" />}>Edit</Button><Button type="button" size="sm" variant="danger" onClick={() => { setDeleteError(''); setDeleting(official); }} aria-label={`Hapus ${official.name}`}><i className="fa-solid fa-trash" /></Button></div></article>)}</div> : <EmptyState icon="fa-id-badge" title={search ? 'Pencarian tidak menemukan data' : 'Belum ada official master'} description={search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan manajer, pelatih, medis, atau pendamping yang dapat digunakan pada seluruh event.'} />}
 
         <Modal isOpen={formOpen} onClose={closeForm} title={editing ? 'Edit Master Official' : 'Tambah Master Official'} subtitle="Data ini tidak terikat pada satu event." size="2xl" closeOnBackdrop={!form.processing} footer={<><Button type="button" variant="outline" onClick={closeForm} disabled={form.processing}>Batal</Button><Button type="submit" form="master-official-form" loading={form.processing}>{editing ? 'Simpan Perubahan' : 'Simpan Official'}</Button></>}>
             <form id="master-official-form" onSubmit={submit} className="grid gap-4 md:grid-cols-2">
@@ -1678,6 +1680,43 @@ function HistorySection({ registrations = [] }) {
 }
 
 export default function ContingentPortal(props) {
+    const { url } = usePage();
+    const [pending, setPending] = useState(false);
+    const pendingVisit = useRef(null);
+    const list = { athletes: 'atlet', officials: 'official', history: 'registrasi' }[props.section];
+    const showSearch = props.section === 'athletes' || props.section === 'officials';
+    const listProp = props.section === 'history' ? 'registrations' : props.section;
+
+    useEffect(() => {
+        const stopStart = router.on('start', ({ detail: { visit } }) => {
+            if (visit.method !== 'get' || visit.prefetch || !Object.values(sectionPath).includes(visit.url.pathname)) return;
+            pendingVisit.current = visit;
+            setPending(true);
+        });
+        const stopFinish = router.on('finish', ({ detail: { visit } }) => {
+            if (pendingVisit.current !== visit) return;
+            pendingVisit.current = null;
+            setPending(false);
+        });
+        return () => { stopStart(); stopFinish(); };
+    }, []);
+
+    const visitList = (page, search = props.search) => {
+        const [path, query] = url.split('?');
+        const params = new URLSearchParams(query);
+        if (page > 1) params.set('page', String(page));
+        else params.delete('page');
+        if (search) params.set('search', search);
+        else params.delete('search');
+        const queryString = params.toString();
+
+        router.get(queryString ? `${path}?${queryString}` : path, {}, {
+            only: [listProp, 'pagination', ...(showSearch ? ['search'] : [])],
+            preserveState: true,
+            preserveScroll: true,
+        });
+    };
+
     const meta = sectionMeta[props.section] || sectionMeta.registration;
     const content = {
         registration: <RegistrationSection registration={props.registration} summary={props.summary} registrationEvents={props.registration_events} activeEventId={props.portal?.event?.id} />,
@@ -1726,23 +1765,44 @@ export default function ContingentPortal(props) {
                 highlightAthleteNames={props.highlight_athlete_names}
             />
         ),
-        athletes: <AthletesSection athletes={props.athletes} kyus={props.kyus} />,
-        officials: <OfficialsSection officials={props.officials} />,
+        athletes: <AthletesSection athletes={props.athletes} kyus={props.kyus} total={props.pagination?.total} search={props.search} />,
+        officials: <OfficialsSection officials={props.officials} total={props.pagination?.total} search={props.search} />,
         history: <HistorySection registrations={props.registrations} />,
     }[props.section];
 
     return (
         <ContingentLayout title={meta[0]} portal={props.portal}>
             <div className="mx-auto w-full max-w-[1500px] space-y-5">
-                <section className="relative overflow-hidden rounded-2xl border border-[#342922] bg-gradient-to-r from-[#15110f] via-[#241713] to-[#321911] px-5 py-5 text-white shadow-lg shadow-stone-300/40 md:px-6">
-                    <div className="absolute -right-8 -top-14 text-[150px] font-black leading-none text-white/[0.035]">拳</div>
-                    <div className="relative flex items-center gap-4">
-                        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#e5b64a]/25 bg-[#e5b64a]/10 text-lg text-[#e5b64a]"><i className={`fa-solid ${meta[2]}`} /></span>
-                        <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#d7a93e]">{props.portal?.contingent?.name}</p><h1 className="mt-1 font-cinzel text-xl font-bold md:text-2xl">{meta[0]}</h1><p className="mt-1 max-w-2xl text-xs leading-5 text-[#bdb4ac]">{meta[1]}</p></div>
-                    </div>
-                </section>
+                <header className="border-b border-stone-200 pb-4 dark:border-slate-700">
+                    <h1 className="font-cinzel text-2xl font-bold leading-tight">{meta[0]}</h1>
+                    <p className="mt-1 text-sm text-stone-600 dark:text-slate-300">{meta[1]}</p>
+                </header>
                 {['schedule', 'bracket', 'results', 'embu-results', 'randori-results', 'category-results'].includes(props.section) && <EventFilter portal={props.portal} section={props.section} />}
-                {content}
+                {showSearch && (
+                    <form key={props.section + (props.search || '')} className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                        event.preventDefault();
+                        visitList(1, new FormData(event.currentTarget).get('search').trim());
+                    }}>
+                        <label className="min-w-0 grow basis-56 sm:max-w-xs">
+                            <span className="mb-1 block text-sm font-medium">Cari {list}</span>
+                            <input type="search" name="search" maxLength={100} defaultValue={props.search || ''}
+                                placeholder={props.section === 'athletes' ? 'Nama atau nomor kenshi' : 'Nama atau peran'}
+                                className="min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-900" />
+                        </label>
+                        <Button type="submit" variant="outline" disabled={pending}>Cari</Button>
+                        {props.search && <Button type="button" variant="outline" disabled={pending} onClick={() => visitList(1, '')}>Hapus pencarian</Button>}
+                    </form>
+                )}
+                {pending && (
+                    <div role="status" className="space-y-3 rounded-xl border border-stone-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
+                        <span className="sr-only">Memuat data kontingen</span>
+                        <Skeleton className="h-6 w-40 motion-reduce:animate-none" />
+                        <Skeleton className="h-16 w-full motion-reduce:animate-none" />
+                        <Skeleton className="h-16 w-full motion-reduce:animate-none" />
+                    </div>
+                )}
+                <div hidden={pending}>{content}</div>
+                {list && <Pagination pagination={props.pagination} label={list} variant="card" disabled={pending} onPageChange={visitList} />}
             </div>
         </ContingentLayout>
     );

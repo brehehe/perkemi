@@ -40,7 +40,8 @@ class AthleteController extends Controller
 
         $query = Athlete::query()
             ->with('contingent:id,name,city')
-            ->latest();
+            ->latest()
+            ->orderByDesc('id');
 
         if ($tenantEvent instanceof Event) {
             $query->whereHas('contingent', fn ($contingentQuery) => $contingentQuery->whereBelongsTo($tenantEvent));
@@ -48,13 +49,13 @@ class AthleteController extends Controller
 
         if ($search) {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('nik', 'ilike', "%{$search}%")
-                    ->orWhere('kenshi_number', 'ilike', "%{$search}%")
-                    ->orWhere('kyu_dan', 'ilike', "%{$search}%")
+                $q->whereLike('name', "%{$search}%")
+                    ->orWhereLike('nik', "%{$search}%")
+                    ->orWhereLike('kenshi_number', "%{$search}%")
+                    ->orWhereLike('kyu_dan', "%{$search}%")
                     ->orWhereHas('contingent', function ($cq) use ($search) {
-                        $cq->where('name', 'ilike', "%{$search}%")
-                            ->orWhere('city', 'ilike', "%{$search}%");
+                        $cq->whereLike('name', "%{$search}%")
+                            ->orWhereLike('city', "%{$search}%");
                     });
             });
         }
@@ -115,21 +116,23 @@ class AthleteController extends Controller
             $athleteStatsQuery->whereHas('contingent', fn ($contingentQuery) => $contingentQuery->whereBelongsTo($tenantEvent));
         }
 
-        $rawStats = (clone $athleteStatsQuery)
-            ->selectRaw("
-                COUNT(*) as total_athletes,
-                COUNT(CASE WHEN gender IN ('male', 'putra') THEN 1 END) as male_athletes,
-                COUNT(CASE WHEN gender IN ('female', 'putri') THEN 1 END) as female_athletes,
-                AVG(weight) as avg_weight
-            ")
-            ->first();
+        $stats = function () use ($athleteStatsQuery): array {
+            $rawStats = (clone $athleteStatsQuery)
+                ->selectRaw("
+                    COUNT(*) as total_athletes,
+                    COUNT(CASE WHEN gender IN ('male', 'putra') THEN 1 END) as male_athletes,
+                    COUNT(CASE WHEN gender IN ('female', 'putri') THEN 1 END) as female_athletes,
+                    AVG(weight) as avg_weight
+                ")
+                ->first();
 
-        $stats = [
-            'total_athletes' => (int) ($rawStats?->total_athletes ?? 0),
-            'male_athletes' => (int) ($rawStats?->male_athletes ?? 0),
-            'female_athletes' => (int) ($rawStats?->female_athletes ?? 0),
-            'avg_weight' => round((float) ($rawStats?->avg_weight ?? 0), 1),
-        ];
+            return [
+                'total_athletes' => (int) ($rawStats?->total_athletes ?? 0),
+                'male_athletes' => (int) ($rawStats?->male_athletes ?? 0),
+                'female_athletes' => (int) ($rawStats?->female_athletes ?? 0),
+                'avg_weight' => round((float) ($rawStats?->avg_weight ?? 0), 1),
+            ];
+        };
 
         $contingentsQuery = Contingent::select(['id', 'name', 'city'])->orderBy('name');
 
@@ -137,9 +140,9 @@ class AthleteController extends Controller
             $contingentsQuery->whereBelongsTo($tenantEvent);
         }
 
-        $contingentsList = $contingentsQuery->get();
+        $contingentsList = fn () => $contingentsQuery->get();
 
-        $kyuDanList = Kyu::query()
+        $kyuDanList = fn () => Kyu::query()
             ->where('is_active', true)
             ->orderBy('order')
             ->orderByDesc('name')

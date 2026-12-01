@@ -28,7 +28,15 @@ class ContingentController extends Controller
 
         $search = $request->input('search');
         $status = $request->input('status', 'all');
-        $eventId = $request->input('event_id', 'all');
+        $eventId = $request->string('event_id', 'all')->toString() ?: 'all';
+        $scopedToTenant = ! $isFullAdmin && $tenantEvent instanceof Event;
+
+        if ($scopedToTenant) {
+            abort_unless($eventId === 'all' || $eventId === $tenantEvent->id, 404);
+            $eventId = $tenantEvent->id;
+        }
+
+        $scopedEventId = $eventId === 'all' ? null : $eventId;
 
         $query = Contingent::query()
             ->with([
@@ -38,20 +46,16 @@ class ContingentController extends Controller
                 'officials:id,contingent_id,name,role,gender,phone,email',
             ])
             ->withCount(['athletes', 'officials', 'registrations'])
-            ->latest();
-
-        if ($eventId && $eventId !== 'all') {
-            $query->where('event_id', $eventId);
-        } elseif (! $isFullAdmin && $tenantEvent instanceof Event) {
-            $query->whereBelongsTo($tenantEvent);
-        }
+            ->when($scopedEventId, fn ($query) => $query->where('event_id', $scopedEventId))
+            ->latest()
+            ->orderByDesc('id');
 
         if ($search) {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('city', 'ilike', "%{$search}%")
-                    ->orWhere('manager_name', 'ilike', "%{$search}%")
-                    ->orWhere('phone', 'ilike', "%{$search}%");
+                $q->whereLike('name', "%{$search}%")
+                    ->orWhereLike('city', "%{$search}%")
+                    ->orWhereLike('manager_name', "%{$search}%")
+                    ->orWhereLike('phone', "%{$search}%");
             });
         }
 
@@ -61,37 +65,34 @@ class ContingentController extends Controller
 
         $contingents = $query->paginate(15)->withQueryString();
 
-        $contingentStatsQuery = Contingent::query();
-
-        if ($eventId && $eventId !== 'all') {
-            $contingentStatsQuery->where('event_id', $eventId);
-        } elseif (! $isFullAdmin && $tenantEvent instanceof Event) {
-            $contingentStatsQuery->whereBelongsTo($tenantEvent);
-        }
-
-        $stats = [
-            'total_contingents' => (clone $contingentStatsQuery)->count(),
-            'verified_contingents' => (clone $contingentStatsQuery)->where('status', ContingentStatus::Verified)->count(),
-            'pending_contingents' => (clone $contingentStatsQuery)->where('status', ContingentStatus::Pending)->count(),
-            'total_athletes' => Athlete::query()->when($eventId && $eventId !== 'all', fn ($q) => $q->whereHas('contingent', fn ($cq) => $cq->where('event_id', $eventId)))->when(! $isFullAdmin && $tenantEvent instanceof Event && ($eventId === 'all' || ! $eventId), fn ($q) => $q->whereHas('contingent', fn ($cq) => $cq->whereBelongsTo($tenantEvent)))->count(),
-            'total_officials' => Official::query()->when($eventId && $eventId !== 'all', fn ($q) => $q->whereHas('contingent', fn ($cq) => $cq->where('event_id', $eventId)))->when(! $isFullAdmin && $tenantEvent instanceof Event && ($eventId === 'all' || ! $eventId), fn ($q) => $q->whereHas('contingent', fn ($cq) => $cq->whereBelongsTo($tenantEvent)))->count(),
-        ];
-
-        $events = Event::query()
+        $contingentStatsQuery = Contingent::query()
+            ->when($scopedEventId, fn ($query) => $query->where('event_id', $scopedEventId));
+        $eventOptions = Event::query()
+            ->when($scopedToTenant, fn ($query) => $query->whereKey($tenantEvent))
             ->orderByDesc('is_active')
-            ->orderBy('name')
-            ->get(['id', 'name', 'city']);
-
-        $activeEvent = $eventId && $eventId !== 'all'
-            ? $events->firstWhere('id', $eventId)
-            : ($tenantEvent instanceof Event ? $tenantEvent : $events->firstWhere('is_active', true));
+            ->orderBy('name');
+        $userOptions = User::query()
+            ->when($scopedToTenant, fn ($query) => $query->where(fn ($users) => $users
+                ->whereKey($request->user()->id)
+                ->orWhereIn('id', $tenantEvent->users()->select('users.id')->reorder()->toBase())
+                ->orWhereHas('contingents', fn ($contingent) => $contingent->whereBelongsTo($tenantEvent))))
+            ->orderBy('name');
 
         return Inertia::render('Admin/Master/Contingent/Index', [
             'contingents' => $contingents,
-            'stats' => $stats,
-            'activeEvent' => $activeEvent,
-            'events' => $events,
-            'users' => User::query()->orderBy('name')->get(['id', 'name', 'email']),
+            'stats' => fn (): array => [
+                'total_contingents' => (clone $contingentStatsQuery)->count(),
+                'verified_contingents' => (clone $contingentStatsQuery)->where('status', ContingentStatus::Verified)->count(),
+                'pending_contingents' => (clone $contingentStatsQuery)->where('status', ContingentStatus::Pending)->count(),
+                'total_athletes' => Athlete::query()->when($scopedEventId, fn ($query) => $query->whereHas('contingent', fn ($contingent) => $contingent->where('event_id', $scopedEventId)))->count(),
+                'total_officials' => Official::query()->when($scopedEventId, fn ($query) => $query->whereHas('contingent', fn ($contingent) => $contingent->where('event_id', $scopedEventId)))->count(),
+            ],
+            'activeEvent' => fn () => $scopedEventId
+                ? (clone $eventOptions)->whereKey($scopedEventId)->first(['id', 'name', 'city'])
+                : ($tenantEvent instanceof Event ? $tenantEvent->only(['id', 'name', 'city']) : null),
+            'events' => fn () => (clone $eventOptions)->get(['id', 'name', 'city']),
+            'users' => fn () => $userOptions->get(['id', 'name', 'email']),
+            'canSelectAllEvents' => ! $scopedToTenant,
             'filters' => [
                 'search' => $search ?? '',
                 'status' => $status,

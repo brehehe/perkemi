@@ -33,7 +33,7 @@ class UpdateEmbuPenalties
                 ->whereKey($match->id)
                 ->lockForUpdate()
                 ->firstOrFail();
-            $lockedMatch->loadMissing('matchCategory:id,name,type');
+            $lockedMatch->loadMissing(['matchCategory:id,name,type,event_age_category_id', 'matchCategory.ageCategory:id,min_age,max_age,name']);
 
             abort_unless(
                 $lockedMatch->matchCategory?->type === 'embu'
@@ -75,6 +75,8 @@ class UpdateEmbuPenalties
                     $durationSeconds,
                     (string) $lockedMatch->matchCategory->name,
                     violationPenalty: $state['points'],
+                    event: $event,
+                    minAge: $lockedMatch->matchCategory?->ageCategory?->min_age,
                 );
                 $aggregate ??= new EmbuScore([
                     'event_id' => $event->id,

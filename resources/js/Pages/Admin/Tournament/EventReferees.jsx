@@ -1,12 +1,14 @@
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import Button from '@/Components/UI/Elements/Button';
+import Badge from '@/Components/UI/Elements/Badge';
+import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import Input from '@/Components/UI/Forms/Input';
 import Modal from '@/Components/UI/Overlays/Modal';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useState } from 'react';
 
-function QrPreview({ value, label, code }) {
+function QrPreview({ value, label, code, showImage = true }) {
     const [failed, setFailed] = useState(false);
     const [copiedUrl, setCopiedUrl] = useState(false);
     const [copiedCode, setCopiedCode] = useState(false);
@@ -28,7 +30,7 @@ function QrPreview({ value, label, code }) {
 
     return (
         <div className="rounded-2xl border border-[#e5ded4] bg-white p-4 text-center shadow-xs">
-            {!failed ? (
+            {showImage && (!failed ? (
                 <img
                     src={qrSource}
                     alt={`QR ${label}`}
@@ -41,7 +43,7 @@ function QrPreview({ value, label, code }) {
                     <p className="text-xs font-bold">Gambar QR tidak dapat dimuat.</p>
                     <p className="mt-1 text-[11px]">Gunakan tombol salin atau kode 6-digit.</p>
                 </div>
-            )}
+            ))}
             <p className="mt-3 text-sm font-bold text-[#17120f]">{label}</p>
 
             {code && (
@@ -651,13 +653,12 @@ export default function EventReferees({
     };
 
     const handleExecuteSwap = (targetRefereeId) => {
-        swapForm.setData({
+        if (!selectedSwapSource || swapForm.processing) return;
+        swapForm.transform(() => ({
             event_id: activeEvent.id,
             source_referee_id: selectedSwapSource.referee_id,
             target_referee_id: targetRefereeId,
-            target_court_id: '',
-            target_role: '',
-        });
+        }));
         swapForm.post('/admin/pertandingan/wasit/swap', {
             preserveScroll: true,
             onSuccess: () => {
@@ -669,13 +670,13 @@ export default function EventReferees({
 
     const handleExecuteMove = (e) => {
         e.preventDefault();
-        swapForm.setData({
+        if (!selectedSwapSource || swapForm.processing) return;
+        swapForm.transform(({ target_court_id, target_role }) => ({
             event_id: activeEvent.id,
             source_referee_id: selectedSwapSource.referee_id,
-            target_referee_id: '',
-            target_court_id: swapForm.data.target_court_id,
-            target_role: swapForm.data.target_role,
-        });
+            target_court_id,
+            target_role,
+        }));
         swapForm.post('/admin/pertandingan/wasit/swap', {
             preserveScroll: true,
             onSuccess: () => {
@@ -689,11 +690,29 @@ export default function EventReferees({
         return keyword ? referees.filter((referee) => [referee.name, referee.email, referee.license_number, referee.region].filter(Boolean).some((value) => value.toLowerCase().includes(keyword))) : referees;
     }, [referees, search]);
 
+    const editingAssignment = Boolean(accountReferee || attendanceReferee || qrOpen || generateOpen
+        || assignCoordinatorCourt || resetCoordinatorCourt || generateCoordinatorsOpen || swapModalOpen || resetAttendanceTarget);
+
     useEffect(() => {
-        if (accountReferee || attendanceReferee || qrOpen || generateOpen) return undefined;
-        const interval = window.setInterval(() => router.reload({ only: ['referees', 'courts', 'stats', 'today'], preserveScroll: true, preserveState: true }), 10000);
-        return () => window.clearInterval(interval);
-    }, [accountReferee, attendanceReferee, generateOpen, qrOpen]);
+        if (editingAssignment) return undefined;
+
+        let currentVisit = null;
+        const interval = window.setInterval(() => {
+            if (document.visibilityState !== 'visible' || document.querySelector('[aria-modal="true"], dialog[open]') || currentVisit) return;
+
+            router.reload({
+                only: ['referees', 'courts', 'stats', 'today'],
+                showProgress: false,
+                onCancelToken: (token) => { currentVisit = token; },
+                onFinish: () => { currentVisit = null; },
+            });
+        }, 10000);
+
+        return () => {
+            window.clearInterval(interval);
+            currentVisit?.cancel();
+        };
+    }, [activeEvent.id, editingAssignment]);
 
     const openAccount = (referee) => {
         setAccountReferee(referee);
@@ -741,9 +760,6 @@ export default function EventReferees({
             onSuccess: () => {
                 setResetAttendanceTarget(null);
                 setAttendanceReferee(null);
-            },
-            onError: (errs) => {
-                console.error('Reset attendance error:', errs);
             },
         });
     };
@@ -803,18 +819,117 @@ export default function EventReferees({
         <AdminLayout title="Wasit Event & Absensi QR">
             <Head title="Wasit Event & Absensi QR | Smart Perkemi" />
             <div className="space-y-6 pb-12">
-                <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl md:p-6"><div className="absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" /><div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between"><div className="max-w-3xl"><p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#e1b94e]"><i className="fa-solid fa-user-shield" aria-hidden="true" /> Pertandingan · Perwasitan</p><h1 className="mt-2 text-2xl font-bold leading-tight tracking-tight md:text-3xl">Wasit Event & Absensi QR</h1><p className="mt-2.5 text-sm leading-relaxed text-white/70">Alur operasional: akun login → scan QR event → generate lima wasit per court → scan QR court → posisi penilaian aktif.</p><p className="mt-3 flex w-full items-start gap-2 rounded-xl border border-[#d4a843]/30 bg-[#d4a843]/10 px-3 py-2 text-xs font-semibold leading-relaxed text-[#f0c060] sm:inline-flex sm:w-auto sm:items-center sm:rounded-full sm:py-1"><i className="fa-solid fa-trophy mt-0.5 shrink-0 sm:mt-0" aria-hidden="true" /><span className="min-w-0 break-words">{activeEvent.name} · {activeEvent.city}</span></p></div></div></section>
+                {/* Perkemi Standard Page Header */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                            <Badge variant="red" size="sm" dot>
+                                Pertandingan · Perwasitan
+                            </Badge>
+                            {activeEvent && (
+                                <>
+                                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                        {activeEvent.name}
+                                    </span>
+                                </>
+                            )}
+                            {activeEvent?.city && (
+                                <span className="text-xs text-slate-400">
+                                    · {activeEvent.city}
+                                </span>
+                            )}
+                        </div>
+
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Wasit Event & Absensi QR
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                            Alur operasional: akun login → scan QR event → penugasan wasit & koordinator court → scan QR court → penjurian aktif.
+                        </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <Button
+                            pill
+                            variant="primary"
+                            size="md"
+                            onClick={() => setQrOpen(true)}
+                            iconLeft={<i className="fa-solid fa-qrcode text-xs" />}
+                        >
+                            QR Absensi Event
+                        </Button>
+                        <ActionMenuDropdown
+                            label="Menu Aksi"
+                            theme="dark"
+                            menuHeader="Opsi & Dokumen Perwasitan"
+                            icon={<i className="fa-solid fa-sliders text-xs text-white" />}
+                            items={[
+                                {
+                                    label: 'Bagi Koordinator Court',
+                                    description: 'Tempatkan koordinator lapangan ke masing-masing court',
+                                    icon: <i className="fa-solid fa-user-tie text-amber-500" />,
+                                    onClick: () => setGenerateCoordinatorsOpen(true),
+                                    disabled: availableCoordinators.length === 0,
+                                    tone: 'gold',
+                                },
+                                {
+                                    label: 'Bagi Wasit Court (Panel)',
+                                    description: 'Generate penempatan 5 wasit per court secara otomatis',
+                                    icon: <i className="fa-solid fa-scale-balanced text-indigo-500" />,
+                                    onClick: openGenerate,
+                                    disabled: !canGeneratePanels,
+                                    tone: 'indigo',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Data Master Wasit Event',
+                                    description: 'Kelola sertifikasi, profil dan registrasi wasit',
+                                    icon: <i className="fa-solid fa-users text-blue-500" />,
+                                    href: `/admin/arbitrase/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'blue',
+                                },
+                                {
+                                    label: 'Laporan Hasil Penilaian (Scoring)',
+                                    description: 'Lihat rekap skor wasit Embu & Randori',
+                                    icon: <i className="fa-solid fa-clipboard-check text-emerald-500" />,
+                                    href: `/admin/arbitrase/scoring?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'emerald',
+                                },
+                                {
+                                    label: 'Evaluasi & Analisis Anti-Bias',
+                                    description: 'Periksa bias deviasi nilai wasit',
+                                    icon: <i className="fa-solid fa-chart-line text-rose-500" />,
+                                    href: `/admin/arbitrase/evaluasi?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'rose',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Bagan Drawing & Jadwal',
+                                    description: 'Buka bagan pertandingan dan court tatami',
+                                    icon: <i className="fa-solid fa-sitemap text-slate-400" />,
+                                    href: `/admin/pertandingan/drawing?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                            ]}
+                        />
+                    </div>
+                </div>
 
                 {(flash.success || flash.error) && <div role="status" className={`rounded-xl border px-4 py-3 text-sm ${flash.error ? 'border-red-200 bg-red-50 text-red-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{flash.error || flash.success}</div>}
 
                 <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Ringkasan kesiapan wasit">{[
-                    ['Roster Wasit', stats.total || 0, 'fa-users', 'bg-blue-50 text-blue-700'],
-                    ['Hadir Hari Ini', stats.present || 0, 'fa-user-check', 'bg-emerald-50 text-emerald-700'],
-                    ['Punya Akun Login', stats.with_account || 0, 'fa-key', 'bg-violet-50 text-violet-700'],
-                    ['Court Siap', `${stats.courts_ready || 0}/${courts.length}`, 'fa-map-location-dot', 'bg-amber-50 text-amber-700'],
-                ].map(([label, value, icon, tone]) => <article key={label} className="rounded-2xl border border-[#e5ded4] bg-white p-5 shadow-sm"><div className={`flex h-10 w-10 items-center justify-center rounded-xl ${tone}`}><i className={`fa-solid ${icon}`} aria-hidden="true" /></div><p className="mt-4 text-2xl font-black text-[#17120f]">{value}</p><p className="mt-0.5 text-xs text-[#7a746e]">{label}</p></article>)}</section>
+                    ['Roster Wasit', stats.total || 0, 'fa-users', 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400'],
+                    ['Hadir Hari Ini', stats.present || 0, 'fa-user-check', 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'],
+                    ['Punya Akun Login', stats.with_account || 0, 'fa-key', 'bg-violet-50 text-violet-700 dark:bg-violet-950/40 dark:text-violet-400'],
+                    ['Court Siap', `${stats.courts_ready || 0}/${courts.length}`, 'fa-map-location-dot', 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'],
+                ].map(([label, value, icon, tone]) => <article key={label} className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs"><div className={`flex h-10 w-10 items-center justify-center rounded-xl ${tone}`}><i className={`fa-solid ${icon}`} aria-hidden="true" /></div><p className="mt-4 text-2xl font-black text-slate-900 dark:text-white">{value}</p><p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{label}</p></article>)}</section>
 
-                <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]" aria-labelledby="event-attendance-title"><div className="min-w-0 rounded-2xl border border-[#e5ded4] bg-white p-4 shadow-sm sm:p-5"><p className="text-xs font-bold uppercase tracking-[.14em] text-[#9b7125]">Tahap 1</p><h2 id="event-attendance-title" className="mt-1 text-lg font-bold text-[#17120f]">Absensi QR Event Harian</h2><p className="mt-1 max-w-3xl text-sm leading-6 text-[#746c64]">Tampilkan QR ini setiap hari di meja registrasi Wasit. Wasit login melalui <a href={refereeLoginUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#9b2f25] underline">halaman login Wasit</a>, scan QR, lalu mengonfirmasi kehadiran. Scan pada hari berikutnya membuat catatan baru dan tidak menghapus histori sebelumnya.</p><div className="mt-4 grid gap-3 sm:flex sm:flex-wrap"><Button onClick={() => setQrOpen(true)} className="min-h-11 w-full bg-[#b73328] text-white hover:bg-[#96291f] sm:w-auto"><i className="fa-solid fa-qrcode mr-2" aria-hidden="true" />Tampilkan QR Event</Button><button type="button" onClick={() => navigator.clipboard?.writeText(eventCheckInUrl)} className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#dcd4ca] px-4 text-sm font-semibold text-[#625b54] hover:bg-[#f7f4ef]"><i className="fa-solid fa-copy mr-2" aria-hidden="true" />Salin tautan QR</button><Link href={`/admin/master/event/${activeEvent.id}/detail`} className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#dcd4ca] px-4 text-sm font-semibold text-[#625b54] hover:bg-[#f7f4ef]">Kelola roster event</Link></div><p className="mt-3 break-words text-xs text-[#8a8179]">QR berlaku sampai {qrExpiresAt}. Status hari ini menjadi dasar penugasan Court. Admin/Panitera hanya menampilkan QR; konfirmasi dilakukan dari akun Wasit.</p></div><QrPreview value={eventCheckInUrl} label="QR Absensi Event Hari Ini" code={eventCheckInCode} /></section>
+                <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]" aria-labelledby="event-attendance-title"><div className="min-w-0 rounded-2xl border border-[#e5ded4] bg-white p-4 shadow-sm sm:p-5"><p className="text-xs font-bold uppercase tracking-[.14em] text-[#9b7125]">Tahap 1</p><h2 id="event-attendance-title" className="mt-1 text-lg font-bold text-[#17120f]">Absensi QR Event Harian</h2><p className="mt-1 max-w-3xl text-sm leading-6 text-[#746c64]">Tampilkan QR ini setiap hari di meja registrasi Wasit. Wasit login melalui <a href={refereeLoginUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#9b2f25] underline">halaman login Wasit</a>, scan QR, lalu mengonfirmasi kehadiran. Scan pada hari berikutnya membuat catatan baru dan tidak menghapus histori sebelumnya.</p><div className="mt-4 grid gap-3 sm:flex sm:flex-wrap"><Button onClick={() => setQrOpen(true)} className="min-h-11 w-full bg-[#b73328] text-white hover:bg-[#96291f] sm:w-auto"><i className="fa-solid fa-qrcode mr-2" aria-hidden="true" />Tampilkan QR Event</Button><button type="button" onClick={() => navigator.clipboard?.writeText(eventCheckInUrl)} className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#dcd4ca] px-4 text-sm font-semibold text-[#625b54] hover:bg-[#f7f4ef]"><i className="fa-solid fa-copy mr-2" aria-hidden="true" />Salin tautan QR</button><Link href={`/admin/master/event/${activeEvent.id}/detail`} className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[#dcd4ca] px-4 text-sm font-semibold text-[#625b54] hover:bg-[#f7f4ef]">Kelola roster event</Link></div><p className="mt-3 break-words text-xs text-[#8a8179]">QR berlaku sampai {qrExpiresAt}. Status hari ini menjadi dasar penugasan Court. Admin/Panitera hanya menampilkan QR; konfirmasi dilakukan dari akun Wasit.</p></div><QrPreview value={eventCheckInUrl} label="Absensi Event Hari Ini" code={eventCheckInCode} showImage={false} /></section>
 
                 <section className="overflow-hidden rounded-2xl border border-[#e5ded4] bg-white shadow-sm" aria-labelledby="referee-roster-title"><div className="flex flex-col gap-4 border-b border-[#e9e2d8] p-4 sm:p-5 lg:flex-row lg:items-end lg:justify-between"><div><p className="text-xs font-bold uppercase tracking-[.14em] text-[#9b7125]">Tahap 2 · Kesiapan Roster</p><h2 id="referee-roster-title" className="mt-1 text-lg font-bold text-[#17120f]">Kehadiran dan Akun Login Wasit</h2><p className="mt-1 text-sm text-[#7a746e]">Status yang tampil adalah kehadiran hari ini. Riwayat seluruh hari dapat dibuka melalui tombol Update Kehadiran.</p></div><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari nama, lisensi, wilayah..." iconLeft={<i className="fa-solid fa-magnifying-glass" />} containerClassName="w-full lg:w-80" /></div>{filteredReferees.length ? <TableContainer ariaLabel="Roster, akun, dan kehadiran wasit event"><table className="responsive-data-table responsive-data-table--cards w-full text-left text-sm"><thead><tr className="border-b border-[#e9e2d8] bg-[#f8f5f0] text-[10px] font-bold uppercase tracking-wider text-[#817970]"><th className="px-5 py-3">Wasit</th><th className="px-5 py-3">Sertifikasi</th><th className="px-5 py-3">Akun Login</th><th className="px-5 py-3">Absensi Hari Ini</th><th className="px-5 py-3">Penugasan</th><th className="px-5 py-3 text-right">Aksi</th></tr></thead><tbody className="divide-y divide-[#eee8e0]">{filteredReferees.map((referee) => <tr key={referee.id} className="hover:bg-[#fcfaf7]"><td data-label="Wasit" className="px-5 py-4"><p className="font-bold text-[#17120f]">{referee.name}</p><p className="mt-0.5 text-xs text-[#7a746e]">{referee.license_number || 'Lisensi belum dicatat'} · {referee.region || 'Wilayah belum dicatat'}</p></td><td data-label="Sertifikasi" className="px-5 py-4 text-[#625b54]">{referee.certification_level || referee.dan_grade || '—'}</td><td data-label="Akun Login" className="px-5 py-4">{referee.account ? <><span className="rounded-full bg-violet-50 px-2.5 py-1 text-[10px] font-bold text-violet-700">Aktif</span><p className="mt-1.5 break-all text-xs text-[#716960]">{referee.account.email}</p></> : <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600">Belum dibuat</span>}</td><td data-label="Absensi Hari Ini" className="px-5 py-4">{referee.is_present ? <><span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-700"><i className="fa-solid fa-circle-check mr-1" aria-hidden="true" />Hadir</span><p className="mt-1.5 text-xs text-[#716960]">{referee.checked_in_at}</p></> : referee.attendance_recorded ? <span className="rounded-full bg-red-100 px-2.5 py-1 text-[10px] font-bold text-red-700">Tidak Hadir</span> : <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-700">Belum Absen</span>}</td><td data-label="Penugasan" className="px-5 py-4">{referee.assignments.length ? referee.assignments.map((assignment) => <p key={`${assignment.court}-${assignment.role}`} className="text-xs text-[#625b54]"><strong>{assignment.court}</strong> · {assignment.role}</p>) : <span className="text-xs text-[#918981]">Belum ditugaskan</span>}</td><td data-label="Aksi" className="px-5 py-4"><div className="flex flex-col justify-end gap-2 sm:flex-row">{referee.assignments.length > 0 && <Button variant="outline" size="sm" onClick={() => openSwapFromTable(referee)} className="border-[#c5a059] text-[#8a631c] hover:bg-amber-50"><i className="fa-solid fa-right-left mr-1.5" aria-hidden="true" />Pindah / Tukar</Button>}<Button variant="outline" size="sm" onClick={() => openAttendance(referee)}><i className="fa-solid fa-calendar-check mr-1.5" aria-hidden="true" />Update Kehadiran</Button>{(referee.is_present || referee.attendance_recorded) && <Button variant="outline" size="sm" onClick={() => setResetAttendanceTarget(referee)} className="border-rose-200 text-rose-700 hover:bg-rose-50 hover:border-rose-300" title="Reset kehadiran hari ini menjadi Belum Absen"><i className="fa-solid fa-rotate-left mr-1.5" aria-hidden="true" />Reset Absen</Button>}<Button variant="outline" size="sm" onClick={() => openAccount(referee)}><i className="fa-solid fa-key mr-1.5" aria-hidden="true" />{referee.account ? 'Reset Login' : 'Buat Login'}</Button></div></td></tr>)}</tbody></table></TableContainer> : <p className="p-8 text-center text-sm text-[#7a746e]">Tidak ada Wasit yang cocok dengan pencarian.</p>}</section>
 
@@ -1471,7 +1586,7 @@ export default function EventReferees({
                                                 const roleLabel = r.label || r.name;
                                                 return (
                                                     <option key={roleValue} value={roleValue} className="bg-white text-[#17120f]">
-                                                        {roleLabel} {roleValue === 'chief' ? '(Wajib IV DAN+)' : ''}
+                                                        {roleLabel}
                                                     </option>
                                                 );
                                             })}
@@ -1479,18 +1594,6 @@ export default function EventReferees({
                                         </select>
                                     </div>
                                 </div>
-
-                                {swapForm.data.target_role === 'chief' && !selectedSwapSource.is_chief_qualified && (
-                                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs leading-relaxed text-red-800">
-                                        <p className="font-bold flex items-center gap-1.5 text-red-900">
-                                            <i className="fa-solid fa-triangle-exclamation text-red-600" />
-                                            Kualifikasi Tidak Memenuhi:
-                                        </p>
-                                        <p className="mt-1">
-                                            Wasit <strong>{selectedSwapSource.referee_name}</strong> ({selectedSwapSource.dan_grade}) berstatus III DAN ke bawah. Posisi <strong>Wasit Utama</strong> wajib dipegang oleh pemegang minimal <strong>IV DAN ke atas</strong> atau Wasit Nasional.
-                                        </p>
-                                    </div>
-                                )}
 
                                 <div className="rounded-xl border border-[#e8e1d8] bg-[#faf8f5] p-3 text-xs text-[#625b54] leading-relaxed">
                                     <p className="font-bold text-[#17120f] mb-1">
@@ -1506,10 +1609,7 @@ export default function EventReferees({
                                     <Button
                                         type="submit"
                                         loading={swapForm.processing}
-                                        disabled={
-                                            swapForm.processing ||
-                                            (swapForm.data.target_role === 'chief' && !selectedSwapSource.is_chief_qualified)
-                                        }
+                                        disabled={swapForm.processing}
                                         className="bg-[#17120f] text-[#f0c060] hover:bg-[#2b2520] font-bold"
                                     >
                                         <i className="fa-solid fa-check mr-2" />

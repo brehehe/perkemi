@@ -4,28 +4,38 @@ import {
     createServerClock,
     hasTimerStateConflict,
     monotonicNow,
+    shouldShowRunningTimer,
+    timerConfirmationWindowMs,
     timerSynchronizationPollDelay,
 } from './timerSynchronization';
 import { listenForPaniteraTimerState } from './timerChannel';
 
-export default function useLiveTimer({ initialState, stateUrl, channelName, eventId, courtId, onChange }) {
+export default function useLiveTimer({ initialState, stateUrl, channelName, publicChannel = false, pinnedMatchId, eventId, courtId, onChange }) {
     const [state, setState] = useState(initialState);
     const stateRef = useRef(initialState);
     const clockRef = useRef(null);
     if (!clockRef.current) clockRef.current = createServerClock(monotonicNow, initialState?.server_now_ms);
     const [connected, setConnected] = useState(false);
     const [httpConnected, setHttpConnected] = useState(true);
-    const [synchronized, setSynchronized] = useState(() => Boolean(initialState?.server_now_ms || clockRef.current?.synchronized));
+    const [synchronized, setSynchronized] = useState(false);
     const [syncGeneration, setSyncGeneration] = useState(0);
+    const [confirmedAt, setConfirmedAt] = useState(null);
+    const [expiredConfirmation, setExpiredConfirmation] = useState(null);
     const requestRef = useRef(null);
     const scopeRef = useRef(stateUrl);
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
-    const expectedMatchId = courtId ? null : initialState.match_id;
+    const expectedMatchId = courtId ? pinnedMatchId : initialState?.match_id;
 
     const acceptState = useCallback((incoming, options = {}) => {
         const current = stateRef.current;
         const next = acceptTimerState(current, incoming, options);
+        if (options.confirmed && incoming && next
+            && incoming.event_id === next.event_id && incoming.court_id === next.court_id
+            && incoming.match_id === next.match_id && incoming.timer?.version === next.timer?.version
+            && !hasTimerStateConflict(next, incoming)) {
+            setConfirmedAt(monotonicNow());
+        }
         if (next === current) return;
         stateRef.current = next;
         setState(next);
@@ -38,6 +48,7 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
             scopeRef.current = stateUrl;
             stateRef.current = initialState;
             setState(initialState);
+            setConfirmedAt(null);
         } else {
             acceptState(initialState, { canonical: true });
         }
@@ -47,7 +58,7 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
         if (requestRef.current || !stateUrl) return;
         const controller = new AbortController();
         requestRef.current = controller;
-        const timeout = window.setTimeout(() => controller.abort(), 5000);
+        const timeout = window.setTimeout(() => controller.abort(), 1800);
         const sentAt = monotonicNow();
         try {
             const response = await fetch(stateUrl, {
@@ -59,7 +70,7 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
             if (controller.signal.aborted) return;
             clockRef.current.observe(payload, sentAt, receivedAt);
             setSynchronized(clockRef.current.synchronized);
-            acceptState(payload, { canonical: true });
+            acceptState(payload, { canonical: true, confirmed: true });
             setHttpConnected(true);
         } catch {
             if (requestRef.current === controller) setHttpConnected(false);
@@ -74,6 +85,7 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
         requestRef.current = null;
         clockRef.current.recalibrate();
         setSynchronized(false);
+        setConfirmedAt(null);
         setSyncGeneration((generation) => generation + 1);
     }, []);
 
@@ -83,17 +95,18 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
         const poll = async () => {
             await refresh();
             if (!cancelled) {
-                timeout = window.setTimeout(poll, timerSynchronizationPollDelay({
+                const delay = timerSynchronizationPollDelay({
                     connected,
                     synchronized: clockRef.current.synchronized,
                     timerStatus: stateRef.current?.timer?.status,
                     visible: document.visibilityState === 'visible',
-                }));
+                });
+                timeout = window.setTimeout(poll, delay + Math.random() * 100);
             }
         };
         poll();
         return () => { cancelled = true; window.clearTimeout(timeout); };
-    }, [refresh, connected, syncGeneration]);
+    }, [refresh, connected, syncGeneration, state?.timer?.status]);
 
     useEffect(() => {
         const reconnect = () => {
@@ -103,10 +116,17 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
         const onVisible = () => {
             if (document.visibilityState === 'visible') reconnect();
         };
+        const offline = () => {
+            requestRef.current?.abort();
+            setConfirmedAt(null);
+            setHttpConnected(false);
+        };
         window.addEventListener('online', reconnect);
+        window.addEventListener('offline', offline);
         document.addEventListener('visibilitychange', onVisible);
         return () => {
             window.removeEventListener('online', reconnect);
+            window.removeEventListener('offline', offline);
             document.removeEventListener('visibilitychange', onVisible);
             requestRef.current?.abort();
             requestRef.current = null;
@@ -115,20 +135,23 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
 
     useEffect(() => {
         if (!window.Echo || !channelName) return undefined;
-        const channel = window.Echo.private(channelName);
+        const channel = publicChannel ? window.Echo.channel(channelName) : window.Echo.private(channelName);
         const subscribed = () => { setConnected(true); refresh(); };
         const disconnected = () => setConnected(false);
         const handleState = (incoming) => {
             if (incoming.event_id !== eventId || (courtId && incoming.court_id !== courtId)) return;
             if (expectedMatchId && incoming.match_id !== expectedMatchId) return;
-            if (courtId && incoming.action === 'release') { refresh(); return; }
-            const cleared = courtId && incoming.match_status === 'completed';
-            const nextState = cleared ? { ...incoming, match_id: null, timer: null } : incoming;
-            if (hasTimerStateConflict(stateRef.current, nextState)) {
+            const isCurrent = stateRef.current?.match_id === incoming.match_id;
+            if (courtId && !isCurrent && ['pending', 'completed'].includes(incoming.match_status)) {
                 refresh();
                 return;
             }
-            acceptState(nextState);
+            if (hasTimerStateConflict(stateRef.current, incoming)) {
+                refresh();
+                return;
+            }
+            acceptState(incoming, { confirmed: true });
+            if (courtId && incoming.action === 'release' && !expectedMatchId) refresh();
             if (!clockRef.current.synchronized) refresh();
         };
         const connection = window.Echo.connector?.pusher?.connection;
@@ -148,7 +171,18 @@ export default function useLiveTimer({ initialState, stateUrl, channelName, even
             channel.subscription?.unbind('pusher:subscription_error', disconnected);
             window.Echo.leave(channelName);
         };
-    }, [acceptState, channelName, courtId, eventId, expectedMatchId, refresh]);
+    }, [acceptState, channelName, courtId, eventId, expectedMatchId, publicChannel, refresh]);
 
-    return { state, acceptState, refresh, serverClock: clockRef.current, connected, httpConnected, synchronized };
+    useEffect(() => {
+        if (confirmedAt === null || state?.timer?.status !== 'running') return undefined;
+        const timeout = window.setTimeout(() => setExpiredConfirmation(confirmedAt),
+            Math.max(0, confirmedAt + timerConfirmationWindowMs - monotonicNow()));
+        return () => window.clearTimeout(timeout);
+    }, [confirmedAt, state?.timer?.status]);
+
+    const sameScope = scopeRef.current === stateUrl;
+    const visibleState = sameScope ? state : initialState;
+    const lastConfirmation = sameScope && clockRef.current.hasSample && confirmedAt !== expiredConfirmation ? confirmedAt : null;
+    const timerFresh = shouldShowRunningTimer(visibleState?.timer, lastConfirmation, monotonicNow());
+    return { state: visibleState, acceptState, refresh, serverClock: clockRef.current, connected, httpConnected, synchronized, timerFresh };
 }

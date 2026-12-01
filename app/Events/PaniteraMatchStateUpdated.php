@@ -2,6 +2,7 @@
 
 namespace App\Events;
 
+use Illuminate\Broadcasting\Channel;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Contracts\Broadcasting\ShouldRescue;
@@ -40,14 +41,18 @@ class PaniteraMatchStateUpdated implements ShouldBroadcastNow, ShouldDispatchAft
         public array $timer,
         public string $serverNow,
         public int $serverNowMs,
+        public bool $publishToSpectators = false,
     ) {}
 
-    /** @return list<PrivateChannel> */
+    /** @return list<Channel> */
     public function broadcastOn(): array
     {
         return [
             new PrivateChannel("event-court.{$this->courtId}"),
             new PrivateChannel("tournament-match.{$this->matchId}"),
+            ...($this->publishToSpectators
+                ? [new Channel("court-timer.{$this->eventId}.{$this->courtId}")]
+                : []),
         ];
     }
 

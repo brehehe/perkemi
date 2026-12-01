@@ -1,22 +1,25 @@
+import MasterListSearch, { MasterListSummary, useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import MasterDataTransfer from '@/Components/Admin/MasterDataTransfer';
-import { Modal, Pagination, Input, Textarea, Combobox, Button } from '@/Components/UI';
+import { Modal, Pagination, Input, Textarea, Combobox, Button, Skeleton } from '@/Components/UI';
 
 export default function ContingentIndex({
     contingents = { data: [], links: [], from: 1, to: 1, total: 0, current_page: 1, last_page: 1 },
     stats = { total_contingents: 0, verified_contingents: 0, pending_contingents: 0, total_athletes: 0, total_officials: 0 },
     activeEvent = null,
+    canSelectAllEvents = true,
     events = [],
     users = [],
     filters = { search: '', status: 'all', event_id: 'all' },
     auth = {},
 }) {
-    const [searchTerm, setSearchTerm] = useState(filters.search || '');
-    const [selectedStatus, setSelectedStatus] = useState(filters.status || 'all');
-    const [selectedEventId, setSelectedEventId] = useState(filters.event_id || 'all');
+    const list = useMasterList({ url: '/admin/master/contingent', only: ['contingents'], appliedSearch: filters.search });
+    const selectedStatus = filters.status || 'all';
+    const selectedEventId = filters.event_id || 'all';
+    const switchingEvent = Boolean(list.pendingQuery?.event_id && list.pendingQuery.event_id !== selectedEventId);
 
     // Modals state
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -46,45 +49,10 @@ export default function ContingentIndex({
         event_id: activeEvent?.id || '',
     });
 
-    const handleFilter = (newStatus = selectedStatus, newSearch = searchTerm, newEventId = selectedEventId) => {
-        router.get(
-            '/admin/master/contingent',
-            {
-                search: newSearch,
-                status: newStatus,
-                event_id: newEventId,
-            },
-            { preserveState: true, replace: true }
-        );
-    };
-
-    const handleSearchSubmit = (e) => {
-        e.preventDefault();
-        handleFilter(selectedStatus, searchTerm, selectedEventId);
-    };
-
-    const handleStatusTabClick = (statusKey) => {
-        setSelectedStatus(statusKey);
-        handleFilter(statusKey, searchTerm, selectedEventId);
-    };
-
-    const handleEventChange = (eventId) => {
-        setSelectedEventId(eventId);
-        handleFilter(selectedStatus, searchTerm, eventId);
-    };
-
-    const handlePageChange = (page) => {
-        router.get(
-            '/admin/master/contingent',
-            {
-                search: searchTerm,
-                status: selectedStatus,
-                event_id: selectedEventId,
-                page,
-            },
-            { preserveState: true, replace: true }
-        );
-    };
+    const handleFilter = (newFilters = {}) => list.visit({ ...filters, search: list.search, ...newFilters }, { include: newFilters.event_id && newFilters.event_id !== selectedEventId ? ['stats', 'activeEvent'] : [] });
+    const handlePageChange = (page) => list.visit({ ...filters, page });
+    const handleStatusTabClick = (status) => handleFilter({ status });
+    const handleEventChange = (event_id) => handleFilter({ event_id });
 
     const openCreateModal = () => {
         reset();
@@ -215,102 +183,7 @@ export default function ContingentIndex({
                 </div>
             </div>
 
-            {/* ════ 4 POLISHED STAT CARDS ════ */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-                {/* 1. Total Kontingen */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8c827a]">
-                            Total Kontingen
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-[#c0392b]/10 text-[#c0392b] flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-flag text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-[#0f0d0b] tracking-tight">
-                            {stats.total_contingents}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7f4ef] text-[#0f0d0b] font-medium text-[10.5px] border border-[#ede9e1]">
-                                <i className="fa-solid fa-database text-[9px] text-[#c0392b]"></i>
-                                Terdata di sistem
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 2. Terverifikasi */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-emerald-200/80 bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-800">
-                            Terverifikasi
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-circle-check text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-emerald-700 tracking-tight">
-                            {stats.verified_contingents}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-medium text-[10.5px] border border-emerald-200/70">
-                                <i className="fa-solid fa-check text-[9px]"></i>
-                                Berkas disetujui
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 3. Menunggu Verifikasi */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-amber-200/80 bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-amber-800">
-                            Menunggu Verifikasi
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-hourglass-half text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-amber-700 tracking-tight">
-                            {stats.pending_contingents}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 font-medium text-[10.5px] border border-amber-200/70">
-                                <i className="fa-solid fa-bell text-[9px]"></i>
-                                Perlu ditinjau
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. Partisipan Kontingen (Atlet & Official) */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8c827a]">
-                            Partisipan Kontingen
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-users text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-xl font-bold text-[#0f0d0b] tracking-tight flex items-baseline gap-2 flex-wrap">
-                            <span>{stats.total_athletes || 0} <span className="text-xs font-normal text-[#8c827a]">atlet</span></span>
-                            <span className="text-xs text-[#ede9e1]">|</span>
-                            <span className="text-amber-700">{stats.total_officials || 0} <span className="text-xs font-normal text-[#8c827a]">official</span></span>
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-medium text-[10.5px] border border-blue-200/70">
-                                <i className="fa-solid fa-user-check text-[9px]"></i>
-                                Terdaftar di sistem
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            </div>
+            <MasterListSummary metrics={[['Total kontingen', stats.total_contingents], ['Terverifikasi', stats.verified_contingents], ['Menunggu verifikasi', stats.pending_contingents], ['Partisipan', `${stats.total_athletes} atlet · ${stats.total_officials} ofisial`]]} pending={switchingEvent} />
 
             {/* ════ FILTER & SEARCH BAR ════ */}
             <div className="p-3.5 mb-6 rounded-2xl bg-white border border-[#ede9e1] shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4">
@@ -322,6 +195,8 @@ export default function ContingentIndex({
                                 <Button variant="unstyled" size="none"
                                     key={tab.key}
                                     type="button"
+                                    aria-pressed={isSelected}
+                                    disabled={list.pendingQuery !== null}
                                     onClick={() => handleStatusTabClick(tab.key)}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer ${isSelected
                                             ? 'bg-[#0f0d0b] text-white shadow-xs font-semibold'
@@ -335,7 +210,7 @@ export default function ContingentIndex({
                                                 : 'bg-[#ede9e1] text-[#706860]'
                                             }`}
                                     >
-                                        {tab.count}
+                                        {switchingEvent ? '…' : tab.count}
                                     </span>
                                 </Button>
                             );
@@ -347,14 +222,16 @@ export default function ContingentIndex({
                         <div className="flex items-center gap-1.5">
                             <span className="text-[11px] font-semibold text-[#8c827a] uppercase tracking-wider hidden sm:inline">Event:</span>
                             <select
+                                disabled={list.pendingQuery !== null}
+                                aria-label="Filter event kontingen"
                                 value={selectedEventId}
                                 onChange={(e) => handleEventChange(e.target.value)}
                                 className="text-xs py-1.5 px-2.5 rounded-xl border border-[#ede9e1] bg-white text-[#0f0d0b] font-medium focus:outline-none focus:ring-1 focus:ring-[#c0392b] cursor-pointer"
                             >
-                                <option value="all">🌐 Semua Event (Global)</option>
+                                {canSelectAllEvents && <option value="all">Semua event</option>}
                                 {events.map((ev) => (
                                     <option key={ev.id} value={ev.id}>
-                                        🏆 {ev.name} {ev.city ? `(${ev.city})` : ''}
+                                        {ev.name} {ev.city ? `(${ev.city})` : ''}
                                     </option>
                                 ))}
                             </select>
@@ -362,24 +239,20 @@ export default function ContingentIndex({
                     )}
                 </div>
 
-                <form onSubmit={handleSearchSubmit} className="w-full sm:w-72">
-                    <Input
-                        value={searchTerm}
-                        onChange={(event) => setSearchTerm(event.target.value)}
-                        placeholder="Cari kontingen, kota, manajer..."
-                        iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />}
-                        clearable
-                        onClear={() => {
-                            setSearchTerm('');
-                            handleFilter(selectedStatus, '', selectedEventId);
-                        }}
-                        size="sm"
-                    />
-                </form>
+                <MasterListSearch
+                    list={list}
+                    label="Cari kontingen"
+                    placeholder="Cari kontingen, kota, manajer..."
+                    applySearch={(search) => handleFilter({ search })}
+                />
             </div>
 
             {/* ════ TABLE VIEW (ELEVATED & TIDY) ════ */}
-            {contingents.data.length === 0 ? (
+            {switchingEvent ? (
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900" aria-busy="true">
+                    {[1, 2, 3, 4].map((row) => <Skeleton key={row} className="h-11 w-full motion-reduce:animate-none" />)}
+                </div>
+            ) : contingents.data.length === 0 ? (
                 <div className="p-12 text-center rounded-2xl border border-[#ede9e1] bg-white shadow-xs">
                     <div className="w-14 h-14 rounded-2xl bg-[#c0392b]/10 text-[#c0392b] flex items-center justify-center mx-auto mb-3 text-xl">
                         <i className="fa-solid fa-flag"></i>
@@ -393,7 +266,7 @@ export default function ContingentIndex({
                 </div>
             ) : (
                 <div className="mb-6 rounded-2xl border border-[#ede9e1] bg-white shadow-xs overflow-hidden">
-                    <TableContainer ariaLabel="Tabel data">
+                    <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel data">
                         <table className="responsive-data-table whitespace-nowrap w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="bg-[#faf8f5] border-b border-[#ede9e1] text-[#8c827a] uppercase text-[10px] font-semibold tracking-wider whitespace-nowrap">
@@ -561,6 +434,7 @@ export default function ContingentIndex({
                         <Pagination
                             pagination={contingents}
                             label="kontingen"
+                            disabled={list.pendingQuery !== null}
                             onPageChange={handlePageChange}
                         />
                     )}

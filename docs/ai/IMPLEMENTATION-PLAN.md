@@ -1,0 +1,9 @@
+# Implementation plan
+
+Working-tree basis: `4c536a1cad137ffa832460b1de6e878d90ff5fb6`, 2026-11-30. See [findings](INITIAL-AUDIT.md), [decisions](DECISION-LOG.md), and [status](TASK-STATUS.md). The current phase authorizes documentation. The steps below are proposed for the relevant engineering scope.
+
+1. **Recover or capture matched evidence.** Reuse any obtainable V7 audit and artifact references after checking revision and environment. Otherwise focus on Dashboard and Event Info/Dates/Fees first. Capture authorized event switching, cold/default entry, direct-tab navigation, skeleton and progress behavior, SQL cost, and response bytes. Expand only when confirmed evidence warrants it.
+2. **Protect correctness and address the measured bottleneck.** If a confirmed access or data-integrity regression is found, handle it first. Otherwise prioritize the highest measured impact among HTML/props, query/index work, and request lifecycle. For F2, compare default, explicit tab, and `all` before narrowing data. For F3, compare live definitions and query plans in an authorized environment before considering a migration. Preserve the existing behavior when evidence favors it.
+3. **Verify and document each approved change.** Use focused existing tests as entry points and add or update regression coverage for changed code per repo rules. Where applicable run production build, browser checks, engine-specific plans, and matched before/after measurement. Record commands, environment, exit status, and residual risk. For shared primitives include affected consumers. Keep implementation and baseline revisions linked.
+
+Done means a change has applicable verification evidence, or an explicit unresolved status with the reason. For current scope, the deliverable is the documentation set linked from [project context](context/PROJECT-CONTEXT.md).

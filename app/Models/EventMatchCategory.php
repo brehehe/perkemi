@@ -34,7 +34,9 @@ class EventMatchCategory extends Model
         'type',
         'gender',
         'capacity',
+        'max_pool_capacity',
         'max_athletes_per_team',
+        'embu_composition_count',
         'min_weight',
         'max_weight',
         'min_kyu',
@@ -60,7 +62,9 @@ class EventMatchCategory extends Model
     {
         return [
             'capacity' => 'integer',
+            'max_pool_capacity' => 'integer',
             'max_athletes_per_team' => 'integer',
+            'embu_composition_count' => 'integer',
             'min_weight' => 'decimal:2',
             'max_weight' => 'decimal:2',
             'is_combined' => 'boolean',
@@ -154,5 +158,15 @@ class EventMatchCategory extends Model
     public function isScoringLocked(): bool
     {
         return $this->scoring_locked_at !== null;
+    }
+
+    public function getEffectiveEmbuCompositionCount(): int
+    {
+        return $this->embu_composition_count ?? 6;
+    }
+
+    public function getEffectivePoolCapacity(): int
+    {
+        return $this->max_pool_capacity ?? ($this->event?->getFestivalPoolCapacity() ?? 4);
     }
 }

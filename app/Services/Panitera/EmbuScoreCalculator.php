@@ -2,6 +2,8 @@
 
 namespace App\Services\Panitera;
 
+use App\Models\Event;
+use App\Services\Tournament\EventPenaltyAndFeeCalculator;
 use Illuminate\Support\Str;
 
 class EmbuScoreCalculator
@@ -16,6 +18,8 @@ class EmbuScoreCalculator
         string $categoryName,
         ?float $penaltyOverride = null,
         float $violationPenalty = 0,
+        ?Event $event = null,
+        ?int $minAge = null,
     ): array {
         $scores = collect($judgeScores)->map(fn ($score): float => round((float) $score, 2))->values();
         $middleScore = $scores->sum();
@@ -24,7 +28,7 @@ class EmbuScoreCalculator
             $middleScore -= (float) $scores->min() + (float) $scores->max();
         }
 
-        $timePenalty = $penaltyOverride ?? $this->timePenalty($durationSeconds, $categoryName);
+        $timePenalty = $penaltyOverride ?? $this->timePenalty($durationSeconds, $categoryName, $event, $minAge);
         $violationPenalty = max(0, $violationPenalty);
         $totalPenalty = $timePenalty + $violationPenalty;
         $isDisqualified = $this->isDisqualified($durationSeconds);
@@ -121,15 +125,25 @@ class EmbuScoreCalculator
         ];
     }
 
-    public function timePenalty(?int $durationSeconds, string $categoryName): float
+    public function timePenalty(?int $durationSeconds, string $categoryName, ?Event $event = null, ?int $minAge = null): float
     {
         if ($durationSeconds === null) {
             return 0;
         }
 
-        $isTandoku = Str::contains(Str::lower($categoryName), ['tandoku', 'tunggal']);
+        if ($event !== null) {
+            $calc = app(EventPenaltyAndFeeCalculator::class);
+            $res = $calc->calculateEmbuTimePenalty($event, $categoryName, $durationSeconds, $minAge);
 
-        if ($isTandoku) {
+            return (float) $res['penalty_points'];
+        }
+
+        $catLower = Str::lower($categoryName);
+        $isTandoku = Str::contains($catLower, ['tandoku', 'tunggal']);
+        $isPemula = ($minAge !== null && $minAge <= 12)
+            || Str::contains($catLower, ['pemula', 'pra remaja', 'usia dini', '6-8', '6 - 8', '9-12', '9 - 12', '6–12']);
+
+        if ($isTandoku || $isPemula) {
             return match (true) {
                 $durationSeconds <= 49 => 10,
                 $durationSeconds <= 59 => 5,

@@ -22,9 +22,9 @@ use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use App\Services\Panitera\EmbuScoreCalculator;
 use App\Services\Reports\ScoreReportFormatter;
-use App\Services\TournamentDrawingGenerator;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -42,7 +42,7 @@ class PortalController extends Controller
             ->whereBelongsTo($event)
             ->whereBelongsTo($contingent)
             ->with('paymentMethod:id,name,type,provider,account_name,account_number')
-            ->latest()
+            ->latest()->orderByDesc('id')
             ->first();
 
         $entryCount = AthleteMatchCategoryEntry::query()
@@ -55,7 +55,9 @@ class PortalController extends Controller
             ->when($isAdmin, fn ($query) => $query->where('event_id', $event->id))
             ->with([
                 'event:id,name,slug,start_date,end_date,status,is_active,is_paid',
-                'registrations' => fn ($query) => $query->latest(),
+                'registrations' => fn ($query) => $query
+                    ->select('id', 'contingent_id', 'registration_number', 'status', 'updated_at')
+                    ->latest()->orderByDesc('id')->limit(1),
             ])
             ->orderByDesc(Event::select('is_active')->whereColumn('events.id', 'contingents.event_id'))
             ->orderByDesc('created_at')
@@ -98,7 +100,7 @@ class PortalController extends Controller
             ->where('status', EventStatus::OpenRegistration)
             ->orderByDesc('is_active')
             ->orderByDesc('start_date')
-            ->get();
+            ->get(['id', 'name', 'slug', 'start_date', 'end_date', 'status', 'is_active', 'is_paid']);
 
         $availableEventsToJoin = $openEvents->map(fn (Event $openEvent): array => [
             'id' => $openEvent->id,
@@ -151,10 +153,7 @@ class PortalController extends Controller
     {
         [$contingent, $event, $eventOptions] = $this->context($request);
 
-        $entryIds = AthleteMatchCategoryEntry::query()
-            ->whereBelongsTo($event)
-            ->whereHas('athlete', fn ($query) => $query->whereBelongsTo($contingent))
-            ->pluck('id');
+        $entryIds = $this->entryIds($event, $contingent);
 
         $matches = TournamentMatch::query()
             ->whereBelongsTo($event)
@@ -171,6 +170,7 @@ class PortalController extends Controller
             ->orderByRaw('scheduled_start_at is null')
             ->orderBy('scheduled_start_at')
             ->orderBy('match_sequence')
+            ->orderBy('id')
             ->get([
                 'id', 'event_id', 'event_match_category_id', 'event_court_id', 'rundown_id',
                 'red_entry_id', 'blue_entry_id', 'participant_entry_id', 'phase', 'round_label',
@@ -182,6 +182,7 @@ class PortalController extends Controller
             ->whereBelongsTo($event)
             ->orderBy('date')
             ->orderBy('order')
+            ->orderBy('id')
             ->get(['id', 'date', 'end_time', 'name', 'type', 'is_match_session', 'description', 'order']);
 
         return $this->render('schedule', $contingent, $event, $eventOptions, [
@@ -190,7 +191,7 @@ class PortalController extends Controller
         ]);
     }
 
-    public function bracket(Request $request, TournamentDrawingGenerator $generator): Response
+    public function bracket(Request $request): Response
     {
         [$contingent, $event, $eventOptions] = $this->context($request);
 
@@ -201,7 +202,7 @@ class PortalController extends Controller
             ->get(['id', 'athlete_id', 'event_id', 'event_match_category_id']);
 
         $contingentEntryIds = $contingentEntries->pluck('id');
-        $contingentCategoryIds = $contingentEntries->pluck('event_match_category_id')->filter()->unique();
+        $entriesByCategory = $contingentEntries->groupBy('event_match_category_id');
         $contingentAthleteNames = $contingentEntries->pluck('athlete.name')->filter()->unique()->values();
 
         $allRandoriCategories = $event->matchCategories()
@@ -216,9 +217,8 @@ class PortalController extends Controller
             ->get(['id', 'event_match_category_id', 'status', 'bracket_type'])
             ->keyBy('event_match_category_id');
 
-        $categories = $allRandoriCategories->map(function (EventMatchCategory $cat) use ($contingentCategoryIds, $contingentEntries, $drawings): array {
-            $isEntered = $contingentCategoryIds->contains($cat->id);
-            $myEntries = $contingentEntries->where('event_match_category_id', $cat->id);
+        $categories = $allRandoriCategories->map(function (EventMatchCategory $cat) use ($entriesByCategory, $drawings): array {
+            $myEntries = $entriesByCategory->get($cat->id, collect());
             $drawing = $drawings->get($cat->id);
             $hasDrawing = $drawing !== null && in_array($drawing->status, ['generated', 'published', 'in_progress', 'completed'], true);
             $format = $drawing?->bracket_type ?? $cat->preferred_bracket_type ?? 'single_elimination';
@@ -228,7 +228,7 @@ class PortalController extends Controller
                 'name' => $cat->name,
                 'format' => $format,
                 'gender' => $cat->gender,
-                'is_entered' => $isEntered,
+                'is_entered' => $myEntries->isNotEmpty(),
                 'my_athletes_count' => $myEntries->count(),
                 'my_athlete_names' => $myEntries->pluck('athlete.name')->filter()->values()->all(),
                 'has_drawing' => $hasDrawing,
@@ -258,75 +258,67 @@ class PortalController extends Controller
                 ?? $categories->first();
         }
 
-        $selectedCategory = $selectedCategoryMeta
-            ? $allRandoriCategories->firstWhere('id', $selectedCategoryMeta['id'])
+        $selectedDrawing = $selectedCategoryMeta
+            ? $drawings->get($selectedCategoryMeta['id'])
             : null;
 
         $matches = collect();
 
-        if ($selectedCategory instanceof EventMatchCategory) {
-            $generator->syncCategoryByes($selectedCategory);
+        if ($selectedDrawing instanceof TournamentDrawing) {
+            $selectedDrawing->load([
+                'matches' => fn ($query) => $query->where('event_id', $event->id)
+                    ->orderBy('bracket_position')->orderBy('match_sequence')->orderBy('id'),
+                'matches.court:id,name',
+                'matches.rundown:id,name',
+                'matches.randoriScore',
+                'matches.redEntry.athlete.contingent:id,name',
+                'matches.blueEntry.athlete.contingent:id,name',
+            ]);
+            $matches = $selectedDrawing->matches->map(function (TournamentMatch $match): array {
+                $akaContingent = $match->metadata['red']['contingent_name']
+                    ?? $match->metadata['red']['city']
+                    ?? $match->redEntry?->athlete?->contingent?->name;
+                $shiroContingent = $match->metadata['blue']['contingent_name']
+                    ?? $match->metadata['blue']['city']
+                    ?? $match->blueEntry?->athlete?->contingent?->name;
 
-            $selectedDrawing = TournamentDrawing::query()
-                ->whereBelongsTo($event)
-                ->where('event_match_category_id', $selectedCategory->id)
-                ->with([
-                    'matches' => fn ($query) => $query->orderBy('bracket_position')->orderBy('match_sequence'),
-                    'matches.court:id,name',
-                    'matches.rundown:id,name',
-                    'matches.randoriScore',
-                    'matches.redEntry.athlete.contingent:id,name',
-                    'matches.blueEntry.athlete.contingent:id,name',
-                ])
-                ->first();
-
-            if ($selectedDrawing instanceof TournamentDrawing) {
-                $matches = $selectedDrawing->matches->map(function (TournamentMatch $match): array {
-                    $akaContingent = $match->metadata['red']['contingent_name']
-                        ?? $match->metadata['red']['city']
-                        ?? $match->redEntry?->athlete?->contingent?->name;
-                    $shiroContingent = $match->metadata['blue']['contingent_name']
-                        ?? $match->metadata['blue']['city']
-                        ?? $match->blueEntry?->athlete?->contingent?->name;
-
-                    return [
-                        'id' => $match->id,
-                        'phase' => $match->phase,
-                        'round_label' => $match->round_label,
-                        'pool' => $match->pool,
-                        'sequence' => $match->match_sequence,
-                        'position' => $match->bracket_position,
-                        'red_label' => $match->red_label,
-                        'blue_label' => $match->blue_label,
-                        'aka_label' => $match->red_label,
-                        'shiro_label' => $match->blue_label,
-                        'red_entry_id' => $match->red_entry_id ?? ($match->metadata['red']['entry_id'] ?? null),
-                        'blue_entry_id' => $match->blue_entry_id ?? ($match->metadata['blue']['entry_id'] ?? null),
-                        'aka_contingent' => $akaContingent,
-                        'shiro_contingent' => $shiroContingent,
-                        'red_contingent' => $akaContingent,
-                        'blue_contingent' => $shiroContingent,
-                        'aka_contingent_id' => $match->redEntry?->athlete?->contingent_id ?? ($match->metadata['red']['contingent_id'] ?? null),
-                        'shiro_contingent_id' => $match->blueEntry?->athlete?->contingent_id ?? ($match->metadata['blue']['contingent_id'] ?? null),
-                        'participant_label' => $match->participant_label,
-                        'is_bye' => (bool) $match->is_bye,
-                        'is_ready' => ! ($match->metadata['placeholder'] ?? false),
-                        'status' => $match->status,
-                        'court' => $match->court?->name,
-                        'session' => $match->rundown?->name,
-                        'scheduled_start' => $match->scheduled_start_at?->format('Y-m-d H:i'),
-                        'scheduled_start_formatted' => $match->scheduled_start_at?->translatedFormat('d M, H:i'),
-                        'scheduled_end_formatted' => $match->scheduled_end_at?->format('H:i'),
-                        'metadata' => $match->metadata,
-                        'score' => $match->randoriScore ? [
-                            'winner_corner' => $match->randoriScore->winner_corner,
-                            'aka_total' => $match->randoriScore->aka_total,
-                            'shiro_total' => $match->randoriScore->shiro_total,
-                            'is_locked' => $match->randoriScore->locked_at !== null,
-                        ] : null,
-                    ];
-                })->values();
-            }
+                return [
+                    'id' => $match->id,
+                    'phase' => $match->phase,
+                    'round_label' => $match->round_label,
+                    'pool' => $match->pool,
+                    'sequence' => $match->match_sequence,
+                    'position' => $match->bracket_position,
+                    'red_label' => $match->red_label,
+                    'blue_label' => $match->blue_label,
+                    'aka_label' => $match->red_label,
+                    'shiro_label' => $match->blue_label,
+                    'red_entry_id' => $match->red_entry_id ?? ($match->metadata['red']['entry_id'] ?? null),
+                    'blue_entry_id' => $match->blue_entry_id ?? ($match->metadata['blue']['entry_id'] ?? null),
+                    'aka_contingent' => $akaContingent,
+                    'shiro_contingent' => $shiroContingent,
+                    'red_contingent' => $akaContingent,
+                    'blue_contingent' => $shiroContingent,
+                    'aka_contingent_id' => $match->redEntry?->athlete?->contingent_id ?? ($match->metadata['red']['contingent_id'] ?? null),
+                    'shiro_contingent_id' => $match->blueEntry?->athlete?->contingent_id ?? ($match->metadata['blue']['contingent_id'] ?? null),
+                    'participant_label' => $match->participant_label,
+                    'is_bye' => (bool) $match->is_bye,
+                    'is_ready' => ! ($match->metadata['placeholder'] ?? false),
+                    'status' => $match->status,
+                    'court' => $match->court?->name,
+                    'session' => $match->rundown?->name,
+                    'scheduled_start' => $match->scheduled_start_at?->format('Y-m-d H:i'),
+                    'scheduled_start_formatted' => $match->scheduled_start_at?->translatedFormat('d M, H:i'),
+                    'scheduled_end_formatted' => $match->scheduled_end_at?->format('H:i'),
+                    'metadata' => $match->metadata,
+                    'score' => $match->randoriScore ? [
+                        'winner_corner' => $match->randoriScore->winner_corner,
+                        'aka_total' => $match->randoriScore->aka_total,
+                        'shiro_total' => $match->randoriScore->shiro_total,
+                        'is_locked' => $match->randoriScore->locked_at !== null,
+                    ] : null,
+                ];
+            })->values();
         }
 
         return $this->render('bracket', $contingent, $event, $eventOptions, [
@@ -374,33 +366,20 @@ class PortalController extends Controller
         $entryIds = $this->entryIds($event, $contingent);
         $embuCalculator = app(EmbuScoreCalculator::class);
 
-        $embuCategoryIds = AthleteMatchCategoryEntry::query()
-            ->whereBelongsTo($event)
-            ->whereIn('id', $entryIds)
-            ->whereHas('matchCategory', fn ($query) => $query->where('type', 'embu'))
-            ->pluck('event_match_category_id')
-            ->filter()
-            ->unique();
-
         $embuCategories = EventMatchCategory::query()
+            ->select('id', 'name', 'gender')
             ->whereBelongsTo($event)
-            ->whereIn('id', $embuCategoryIds)
+            ->where('type', 'embu')
+            ->whereHas('athleteEntries', fn ($query) => $query->whereBelongsTo($event)->whereIn('id', $entryIds))
+            ->withCount(['athleteEntries as own_athletes_count' => fn ($query) => $query->whereBelongsTo($event)->whereIn('id', $entryIds)])
             ->orderBy('name')
-            ->get(['id', 'name', 'gender'])
-            ->map(function (EventMatchCategory $cat) use ($entryIds, $event): array {
-                $count = AthleteMatchCategoryEntry::query()
-                    ->whereBelongsTo($event)
-                    ->where('event_match_category_id', $cat->id)
-                    ->whereIn('id', $entryIds)
-                    ->count();
-
-                return [
-                    'id' => $cat->id,
-                    'name' => $cat->name,
-                    'gender' => $cat->gender,
-                    'own_athletes_count' => $count,
-                ];
-            })
+            ->get()
+            ->map(fn (EventMatchCategory $cat): array => [
+                'id' => $cat->id,
+                'name' => $cat->name,
+                'gender' => $cat->gender,
+                'own_athletes_count' => (int) $cat->own_athletes_count,
+            ])
             ->values();
 
         $matches = TournamentMatch::query()
@@ -586,27 +565,28 @@ class PortalController extends Controller
             ->with(['athlete:id,name,contingent_id', 'matchCategory:id,name,type,gender,preferred_bracket_type'])
             ->get();
 
-        $myCategoryIds = $myRandoriEntries->pluck('event_match_category_id')->filter()->unique()->values();
+        $myEntriesByCategory = $myRandoriEntries->groupBy('event_match_category_id');
 
-        $categories = EventMatchCategory::query()
+        $categoryModels = EventMatchCategory::query()
             ->whereBelongsTo($event)
             ->where('type', 'randori')
-            ->whereIn('id', $myCategoryIds)
+            ->whereIn('id', $myEntriesByCategory->keys())
             ->orderBy('name')
-            ->get(['id', 'event_id', 'name', 'type', 'gender', 'preferred_bracket_type'])
-            ->map(function (EventMatchCategory $cat) use ($myRandoriEntries): array {
+            ->get(['id', 'event_id', 'name', 'type', 'gender', 'preferred_bracket_type']);
+
+        $categories = $categoryModels
+            ->map(function (EventMatchCategory $cat) use ($myEntriesByCategory): array {
                 return [
                     'id' => $cat->id,
                     'name' => $cat->name,
                     'gender' => $cat->gender,
-                    'own_athletes_count' => $myRandoriEntries->where('event_match_category_id', $cat->id)->count(),
+                    'own_athletes_count' => $myEntriesByCategory->get($cat->id)->count(),
                 ];
             })
             ->values();
 
         $requestedCategoryId = $request->string('category_id')->toString();
-        $selectedCategoryId = $categories->firstWhere('id', $requestedCategoryId)['id'] ?? $categories->first()['id'] ?? null;
-        $selectedCategory = $selectedCategoryId ? EventMatchCategory::find($selectedCategoryId) : null;
+        $selectedCategory = $categoryModels->firstWhere('id', $requestedCategoryId) ?? $categoryModels->first();
 
         $bracketMatches = collect();
         $format = 'single_elimination';
@@ -1020,21 +1000,27 @@ class PortalController extends Controller
     {
         [$contingent, $event, $eventOptions] = $this->context($request);
         $masterContingentIds = $this->masterContingentIds($request);
+        $search = $this->masterSearch($request);
 
         $athletes = Athlete::query()
             ->whereIn('contingent_id', $masterContingentIds)
+            ->when($search !== '', fn ($query) => $query->where(fn ($filter) => $filter
+                ->whereLike('name', '%'.$search.'%')
+                ->orWhereLike('kenshi_number', '%'.$search.'%')))
             ->with([
                 'matchCategoryEntries' => fn ($query) => $query
-                    ->with('matchCategory:id,name,type'),
+                    ->select('id', 'athlete_id', 'event_match_category_id')
+                    ->with('matchCategory:id,name'),
             ])
             ->orderBy('name')
-            ->get([
+            ->orderBy('id')
+            ->paginate(20, [
                 'id', 'contingent_id', 'name', 'nik', 'kenshi_number', 'gender', 'birth_place',
                 'birth_date', 'blood_type', 'home_address', 'dojo_name', 'profile_photo_path',
                 'kyu_dan', 'weight', 'height', 'bpjs_number', 'bpjs_status', 'school_name',
                 'school_level', 'school_entry_year', 'school_grade',
             ])
-            ->map(fn (Athlete $athlete): array => [
+            ->through(fn (Athlete $athlete): array => [
                 ...$athlete->only([
                     'id', 'name', 'nik', 'kenshi_number', 'birth_place', 'blood_type',
                     'home_address', 'dojo_name', 'kyu_dan', 'weight', 'height', 'bpjs_number',
@@ -1049,7 +1035,9 @@ class PortalController extends Controller
             ]);
 
         return $this->render('athletes', $contingent, $event, $eventOptions, [
-            'athletes' => $athletes,
+            'athletes' => $athletes->items(),
+            'pagination' => $this->pagination($athletes),
+            'search' => $search,
             'kyus' => Kyu::query()
                 ->where('is_active', true)
                 ->orderBy('order')
@@ -1062,18 +1050,25 @@ class PortalController extends Controller
     {
         [$contingent, $event, $eventOptions] = $this->context($request);
         $masterContingentIds = $this->masterContingentIds($request);
+        $search = $this->masterSearch($request);
 
         $officials = Official::query()
             ->whereIn('contingent_id', $masterContingentIds)
+            ->when($search !== '', fn ($query) => $query->where(fn ($filter) => $filter
+                ->whereLike('name', '%'.$search.'%')
+                ->orWhereLike('role', '%'.$search.'%')))
             ->orderBy('name')
-            ->get(['id', 'contingent_id', 'name', 'role', 'gender', 'phone', 'email', 'notes'])
-            ->map(fn (Official $official): array => [
+            ->orderBy('id')
+            ->paginate(20, ['id', 'name', 'role', 'gender', 'phone', 'email', 'notes'])
+            ->through(fn (Official $official): array => [
                 ...$official->only(['id', 'name', 'role', 'phone', 'email', 'notes']),
                 'gender' => in_array($official->gender, ['male', 'putra', 'L'], true) ? 'male' : 'female',
             ]);
 
         return $this->render('officials', $contingent, $event, $eventOptions, [
-            'officials' => $officials,
+            'officials' => $officials->items(),
+            'pagination' => $this->pagination($officials),
+            'search' => $search,
         ]);
     }
 
@@ -1092,8 +1087,9 @@ class PortalController extends Controller
                     ->withCount(['athletes', 'officials']),
             ])
             ->latest()
-            ->get()
-            ->map(fn (Registration $registration): array => [
+            ->orderByDesc('id')
+            ->paginate(15, ['id', 'event_id', 'contingent_id', 'registration_number', 'status', 'payment_status', 'final_amount', 'created_at', 'updated_at'])
+            ->through(fn (Registration $registration): array => [
                 ...$registration->only([
                     'id', 'registration_number', 'status', 'payment_status', 'final_amount',
                     'created_at', 'updated_at',
@@ -1108,8 +1104,28 @@ class PortalController extends Controller
             ]);
 
         return $this->render('history', $contingent, $event, $eventOptions, [
-            'registrations' => $registrations,
+            'registrations' => $registrations->items(),
+            'pagination' => $this->pagination($registrations),
         ]);
+    }
+
+    private function masterSearch(Request $request): string
+    {
+        $search = $request->query('search');
+
+        return is_string($search) ? Str::limit(trim($search), 100, '') : '';
+    }
+
+    /** @return array{current_page: int, last_page: int, from: ?int, to: ?int, total: int} */
+    private function pagination(LengthAwarePaginator $paginator): array
+    {
+        return [
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
+            'from' => $paginator->firstItem(),
+            'to' => $paginator->lastItem(),
+            'total' => $paginator->total(),
+        ];
     }
 
     public function openRegistration(Request $request, Registration $registration): RedirectResponse
@@ -1256,21 +1272,14 @@ class PortalController extends Controller
         $requestedEventId = $request->query('event_id');
         abort_unless($requestedEventId === null || is_string($requestedEventId), 404, 'Event kontingen tidak ditemukan.');
         $requestedEventId = $requestedEventId === 'all' ? null : $requestedEventId;
+        abort_unless($requestedEventId === null || Str::isUuid($requestedEventId), 404, 'Event kontingen tidak ditemukan.');
 
         $tenantEventId = $request->session()->get('tenant_event_id');
         $requestedContingent = $requestedEventId
             ? $contingents->firstWhere('event_id', $requestedEventId)
             : null;
 
-        if ($isAdmin && $requestedEventId && ! $requestedContingent) {
-            $requestedContingent = Contingent::query()
-                ->where('event_id', $requestedEventId)
-                ->with('event:id,name,slug,start_date,end_date,status,is_active,is_paid,fee_per_athlete,fee_per_contingent')
-                ->withCount(['athletes', 'officials'])
-                ->first();
-        }
-
-        $requestedEvent = $requestedEventId ? Event::find($requestedEventId) : null;
+        $requestedEvent = $requestedContingent?->event ?? ($requestedEventId ? Event::find($requestedEventId) : null);
         if ($requestedEventId && ! $requestedEvent) {
             abort(404, 'Event kontingen tidak ditemukan.');
         }
@@ -1313,7 +1322,7 @@ class PortalController extends Controller
         }
 
         if (! $contingent) {
-            $eventModel = ($requestedEventId ? Event::find($requestedEventId) : null)
+            $eventModel = $requestedEvent
                 ?? ($tenantEventId ? Event::find($tenantEventId) : null)
                 ?? Event::query()->where('is_active', true)->first()
                 ?? Event::first();
@@ -1341,7 +1350,7 @@ class PortalController extends Controller
             $eventOptions = Event::query()
                 ->orderByDesc('is_active')
                 ->orderByDesc('start_date')
-                ->get()
+                ->get(['id', 'name', 'slug', 'city', 'start_date', 'end_date', 'status', 'is_active'])
                 ->map(fn (Event $ev): array => [
                     'id' => $ev->id,
                     'name' => $ev->name,
@@ -1354,16 +1363,18 @@ class PortalController extends Controller
                     'is_active' => (bool) $ev->is_active,
                     'contingent_name' => $contingent->name ?? 'Kontingen Admin',
                     'assignment_label' => 'Admin Mode',
+                    'is_joined' => true,
                 ])
                 ->values();
         } else {
             $allEvents = Event::query()
                 ->orderByDesc('is_active')
                 ->orderByDesc('start_date')
-                ->get();
+                ->get(['id', 'name', 'slug', 'city', 'start_date', 'end_date', 'status', 'is_active']);
 
-            $eventOptions = $allEvents->map(function (Event $ev) use ($contingents, $contingent): array {
-                $ownedContingent = $contingents->firstWhere('event_id', $ev->id);
+            $contingentsByEvent = $contingents->unique('event_id')->keyBy('event_id');
+            $eventOptions = $allEvents->map(function (Event $ev) use ($contingentsByEvent, $contingent): array {
+                $ownedContingent = $contingentsByEvent->get($ev->id);
 
                 return [
                     'id' => $ev->id,
@@ -1377,6 +1388,7 @@ class PortalController extends Controller
                     'is_active' => (bool) $ev->is_active,
                     'contingent_name' => $ownedContingent?->name ?? $contingent?->name ?? 'Kontingen',
                     'assignment_label' => $ownedContingent ? 'Kontingen: '.$ownedContingent->name : 'Daftar Event Ini',
+                    'is_joined' => $ownedContingent !== null,
                 ];
             })->values();
         }

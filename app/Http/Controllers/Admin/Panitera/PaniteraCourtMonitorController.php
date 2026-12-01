@@ -34,13 +34,19 @@ class PaniteraCourtMonitorController extends Controller
         $requestedMode = $request->string('mode')->toString();
         $mode = in_array($requestedMode, self::Modes, true) ? $requestedMode : 'arena';
         $targetMatchId = $request->string('match_id')->toString() ?: null;
+        $monitor = $this->monitorService->monitorData($event, $eventCourt, $targetMatchId);
 
         return Inertia::render('Admin/Panitera/CourtMonitor', [
             'activeEvent' => $event->only(['id', 'name', 'city', 'venue']),
             'court' => $eventCourt->only(['id', 'name', 'location', 'order', 'var_url', 'raw_var_url', 'is_var_enabled']),
             'mode' => $mode,
-            'monitor' => $this->monitorService->monitorData($event, $eventCourt, $targetMatchId),
-            'timerStateUrl' => route('admin.panitera.monitors.timer', ['eventCourt' => $eventCourt, 'event_id' => $event->id]),
+            'monitor' => $monitor,
+            'pinnedMatchId' => ($monitor['active_match']['id'] ?? null) === $targetMatchId ? $targetMatchId : null,
+            'timerStateUrl' => route('admin.panitera.monitors.timer', [
+                'eventCourt' => $eventCourt,
+                'event_id' => $event->id,
+                ...($targetMatchId ? ['match_id' => $targetMatchId] : []),
+            ]),
             'stateUrl' => route('admin.panitera.monitors.state', [
                 'eventCourt' => $eventCourt,
                 'event_id' => $event->id,

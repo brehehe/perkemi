@@ -109,6 +109,13 @@ class ResolveEventTenant
             abort(403);
         }
 
+        if ($request->attributes->get('switchDetailEvent')) {
+            $request->session()->put([
+                'tenant_event_id' => $tenantEvent->id,
+                'tenant_event_slug' => $tenantEvent->slug,
+            ]);
+        }
+
         $request->attributes->set('tenantEvent', $tenantEvent);
         $request->attributes->set('tenantAccessRole', $eventAccessRole);
 
@@ -165,6 +172,21 @@ class ResolveEventTenant
 
                     return $event;
                 }
+            }
+        }
+
+        if ($request->routeIs('admin.master.event.detail.default') && $request->hasSession()) {
+            $queryEventId = $request->query('event_id');
+            $sessionEventId = $request->session()->get('tenant_event_id');
+            $user = $request->user();
+
+            if ($sessionEventId && is_string($queryEventId) && $queryEventId !== $sessionEventId && Str::isUuid($queryEventId) && $user) {
+                $requestedEvent = $this->dashboardEventAccess->queryFor($user)->findOrFail($queryEventId);
+                abort_unless($this->dashboardEventAccess->canAccess($user, $requestedEvent), 404);
+
+                $request->attributes->set('switchDetailEvent', true);
+
+                return $requestedEvent;
             }
         }
 

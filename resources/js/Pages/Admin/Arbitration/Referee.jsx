@@ -3,10 +3,12 @@ import AlertConfirm from '@/Components/UI/Feedback/AlertConfirm';
 import Combobox from '@/Components/UI/Forms/Combobox';
 import Tabs from '@/Components/UI/Navigation/Tabs';
 import Modal from '@/Components/UI/Overlays/Modal';
+import Badge from '@/Components/UI/Elements/Badge';
+import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import { Button, Input } from '@/Components/UI';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, router, useForm } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const blankReferee = {
     source: 'existing',
@@ -39,44 +41,74 @@ const roleOptions = [
 
 function StatCard({ icon, label, value, helper, tone = 'slate' }) {
     const tones = {
-        slate: 'bg-slate-100 text-slate-700',
-        emerald: 'bg-emerald-50 text-emerald-700',
-        blue: 'bg-blue-50 text-blue-700',
-        amber: 'bg-amber-50 text-amber-700',
+        slate: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
+        emerald: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400',
+        blue: 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400',
+        amber: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400',
     };
 
     return (
-        <article className="rounded-2xl border border-[#ede9e1] bg-white p-4 shadow-sm">
+        <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs">
             <div className="flex items-center justify-between gap-3">
-                <span className="text-[11px] font-semibold text-[#7a746e]">{label}</span>
-                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm ${tones[tone]}`}>
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</span>
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm ${tones[tone] || tones.slate}`}>
                     <i className={`fa-solid ${icon}`} aria-hidden="true" />
                 </span>
             </div>
-            <p className="mt-2 text-2xl font-black text-[#17120f]">{value}</p>
-            <p className="mt-1 text-[10px] text-[#8c837b]">{helper}</p>
+            <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-black text-slate-900 dark:text-white">{value}</span>
+                {helper && <span className="text-[11px] text-slate-400">{helper}</span>}
+            </div>
         </article>
     );
 }
 
-export default function ArbitrationReferee({ referees = [], availableReferees = [], events = [], stats = {}, filters = {}, activeEvent, canManageEventReferees = false }) {
+export default function ArbitrationReferee({ referees = [], availableReferees, events = [], stats = {}, filters = {}, activeEvent, canManageEventReferees = false }) {
     const [search, setSearch] = useState(filters.search || '');
     const [editingReferee, setEditingReferee] = useState(null);
     const [deletingReferee, setDeletingReferee] = useState(null);
+    const [isRemoving, setIsRemoving] = useState(false);
+    const [removeError, setRemoveError] = useState('');
+    const [catalogLoading, setCatalogLoading] = useState(false);
+    const [catalogError, setCatalogError] = useState('');
+    const [filtering, setFiltering] = useState(false);
+    const [filterError, setFilterError] = useState('');
     const form = useForm(blankReferee);
     const activeStatus = filters.status || 'all';
     const eventId = activeEvent?.id;
 
+    useEffect(() => setSearch(filters.search || ''), [eventId, filters.search]);
+
+    const loadCatalog = () => {
+        setCatalogError('');
+        setCatalogLoading(true);
+        const fail = () => { setCatalogError('Daftar master wasit belum dapat dimuat.'); return false; };
+        router.reload({
+            only: ['availableReferees'],
+            onNetworkError: fail,
+            onHttpException: (response) => response.status >= 500 ? fail() : undefined,
+            onFinish: () => setCatalogLoading(false),
+        });
+    };
+
     const visitFilters = (next = {}) => {
+        if (filtering) return;
+        const fail = () => { setFilterError('Daftar wasit belum dapat diperbarui.'); return false; };
         router.get('/admin/arbitrase/wasit', {
             event_id: eventId,
-            search,
+            search: filters.search || undefined,
             status: activeStatus,
             ...next,
         }, {
             preserveScroll: true,
             preserveState: true,
             replace: true,
+            only: ['referees', 'filters'],
+            showProgress: false,
+            onStart: () => { setFilterError(''); setFiltering(true); },
+            onNetworkError: fail,
+            onHttpException: (response) => response.status >= 500 ? fail() : undefined,
+            onFinish: () => setFiltering(false),
         });
     };
 
@@ -87,6 +119,7 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
 
     const openCreate = () => {
         setEditingReferee({ mode: 'create' });
+        loadCatalog();
         form.setData(blankReferee);
         form.clearErrors();
     };
@@ -123,7 +156,7 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
         event.preventDefault();
         const options = {
             preserveScroll: true,
-            onSuccess: closeEditor,
+            onSuccess: () => { setEditingReferee(null); form.reset(); form.clearErrors(); },
         };
 
         if (editingReferee?.mode === 'edit') {
@@ -143,11 +176,18 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
     };
 
     const removeReferee = () => {
-        if (!deletingReferee) return;
+        if (!deletingReferee || isRemoving) return;
+        setRemoveError('');
+        const fail = () => { setRemoveError('Penghapusan penugasan belum dapat dikonfirmasi.'); return false; };
 
         router.delete(`/admin/arbitrase/wasit/${deletingReferee.id}?event_id=${encodeURIComponent(eventId)}`, {
             preserveScroll: true,
+            onStart: () => setIsRemoving(true),
             onSuccess: () => setDeletingReferee(null),
+            onError: (errors) => setRemoveError(Object.values(errors).flat()[0] || 'Penugasan belum dapat dihapus.'),
+            onNetworkError: fail,
+            onHttpException: (response) => response.status >= 500 ? fail() : undefined,
+            onFinish: () => setIsRemoving(false),
         });
     };
 
@@ -162,23 +202,91 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
             <Head title="Data Wasit & Juri | Smart Perkemi" />
 
             <div className="space-y-5 pb-8 sm:space-y-6">
-                <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl sm:p-6">
-                    <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" />
-                    <div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                        <div className="max-w-3xl">
-                            <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#e1b94e]"><i className="fa-solid fa-gavel" aria-hidden="true" /> Korps Wasit & Juri</p>
-                            <h1 className="mt-2 text-2xl font-bold tracking-tight md:text-3xl">Data Wasit Event</h1>
-                            <p className="mt-2 text-sm leading-6 text-white/70">Kelola profil, peran, dan status Wasit untuk {activeEvent?.name || 'event yang dipilih'}.</p>
+                {/* Perkemi Standard Page Header */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                            <Badge variant="gold" size="sm" dot>
+                                Korps Wasit & Juri
+                            </Badge>
+                            {activeEvent && (
+                                <>
+                                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                        {activeEvent.name}
+                                    </span>
+                                </>
+                            )}
+                            {activeEvent?.city && (
+                                <span className="text-xs text-slate-400">
+                                    · {activeEvent.city}
+                                </span>
+                            )}
                         </div>
-                        {canManageEventReferees && (
-                            <div className="flex items-center justify-end self-start xl:self-auto">
-                                <Button type="button" variant="gold" size="md" onClick={openCreate} iconLeft={<i className="fa-solid fa-user-plus" aria-hidden="true" />} className="w-full sm:w-auto">
-                                    Tambah Wasit
-                                </Button>
-                            </div>
-                        )}
+
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Data Wasit Event
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                            Kelola profil, sertifikasi, peran, dan status Wasit untuk {activeEvent?.name || 'event yang dipilih'}.
+                        </p>
                     </div>
-                </section>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        {canManageEventReferees && (
+                            <Button
+                                pill
+                                variant="gold"
+                                size="md"
+                                onClick={openCreate}
+                                iconLeft={<i className="fa-solid fa-user-plus text-xs" />}
+                            >
+                                Tambah Wasit
+                            </Button>
+                        )}
+                        <ActionMenuDropdown
+                            label="Menu Aksi"
+                            theme="dark"
+                            menuHeader="Aksi Perwasitan"
+                            icon={<i className="fa-solid fa-sliders text-xs text-white" />}
+                            items={[
+                                {
+                                    label: 'Penugasan Court & Absensi QR',
+                                    description: 'Atur susunan court wasit dan absensi barcode',
+                                    icon: <i className="fa-solid fa-user-shield text-blue-500" />,
+                                    href: `/admin/pertandingan/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'blue',
+                                },
+                                {
+                                    label: 'Laporan Hasil Penilaian (Scoring)',
+                                    description: 'Lihat rekap skor wasit Embu & Randori',
+                                    icon: <i className="fa-solid fa-clipboard-check text-emerald-500" />,
+                                    href: `/admin/arbitrase/scoring?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'emerald',
+                                },
+                                {
+                                    label: 'Evaluasi & Analisis Anti-Bias',
+                                    description: 'Periksa bias deviasi nilai & integritas wasit',
+                                    icon: <i className="fa-solid fa-chart-line text-amber-500" />,
+                                    href: `/admin/arbitrase/evaluasi?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'gold',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Bagan Drawing',
+                                    description: 'Buka bagan pertandingan event',
+                                    icon: <i className="fa-solid fa-sitemap text-slate-400" />,
+                                    href: `/admin/pertandingan/drawing?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                            ]}
+                        />
+                    </div>
+                </div>
 
                 <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4" aria-label="Ringkasan data Wasit">
                     <StatCard icon="fa-users" label="Total Wasit" value={stats.total_referees ?? 0} helper="terdaftar pada event" />
@@ -187,37 +295,39 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
                     <StatCard icon="fa-award" label="Nasional B" value={stats.national_b ?? 0} helper="sertifikasi juri" tone="blue" />
                 </section>
 
-                <section className="overflow-hidden rounded-2xl border border-[#e5ded4] bg-white shadow-sm">
-                    <div className="border-b border-[#eee8e0] bg-[#fbfaf8] p-4 sm:p-5">
+                <section className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
+                    <div className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 p-4 sm:p-5">
                         <Tabs tabs={tabs} activeTab={activeStatus} onChange={(status) => visitFilters({ status })} variant="pills" />
                         <form onSubmit={handleSearch} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                            <p className="text-xs text-[#7a746e]">Menampilkan <strong className="text-[#17120f]">{referees.length}</strong> Wasit sesuai filter.</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Menampilkan <strong className="text-slate-900 dark:text-white">{referees.length}</strong> Wasit sesuai filter.</p>
                             <div className="flex w-full gap-2 sm:w-auto">
-                                <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari nama, lisensi, atau daerah..." iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />} size="sm" clearable onClear={() => { setSearch(''); visitFilters({ search: '' }); }} containerClassName="min-w-0 flex-1 sm:w-80" />
-                                <Button type="submit" variant="dark" size="sm">Cari</Button>
+                                <Input type="search" aria-label="Cari wasit event" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari nama, lisensi, atau daerah..." iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />} size="sm" clearable onClear={() => { setSearch(''); visitFilters({ search: '' }); }} containerClassName="min-w-0 flex-1 sm:w-80" />
+                                <Button type="submit" data-viewer-allowed variant="dark" size="sm">Cari</Button>
                             </div>
                         </form>
                     </div>
 
+                    {filtering && <p role="status" className="px-4 py-2 text-sm text-slate-600 dark:text-slate-400">Memperbarui daftar wasit…</p>}
+                    {filterError && <p role="alert" className="px-4 py-2 text-sm text-rose-700 dark:text-rose-300">{filterError}</p>}
                     <TableContainer className="custom-scrollbar" ariaLabel="Tabel data Wasit event">
                         <table className="responsive-data-table w-full border-collapse text-left">
                             <thead>
-                                <tr className="border-b border-[#ede9e1] bg-white text-[10px] font-bold uppercase tracking-wider text-[#7a746e]">
+                                <tr className="border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                                     <th className="px-4 py-3">Nama Wasit</th><th className="px-4 py-3">Tingkatan</th><th className="px-4 py-3">Sertifikasi</th><th className="px-4 py-3">Daerah</th><th className="px-4 py-3">Peran Event</th><th className="px-4 py-3">Status</th>{canManageEventReferees && <th className="px-4 py-3 text-right">Aksi</th>}
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-[#ede9e1] text-sm text-[#17120f]">
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-900 dark:text-slate-100">
                                 {referees.length === 0 ? (
-                                    <tr><td colSpan={canManageEventReferees ? 7 : 6} className="px-5 py-14 text-center text-sm text-[#7a746e]">Tidak ada Wasit yang cocok dengan filter ini.</td></tr>
+                                    <tr><td colSpan={canManageEventReferees ? 7 : 6} className="px-5 py-14 text-center text-sm text-slate-400">Tidak ada Wasit yang cocok dengan filter ini.</td></tr>
                                 ) : referees.map((referee) => (
-                                    <tr key={referee.id} className="transition-colors hover:bg-[#fbfaf8]">
+                                    <tr key={referee.id} className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                                         <td data-label="Nama Wasit" className="px-4 py-3.5"><div className="flex items-center gap-3">{referee.photo_url ? <img src={referee.photo_url} alt={`Foto ${referee.name}`} className="h-10 w-10 shrink-0 rounded-xl border border-[#e6dfd6] object-cover" /> : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#17120f] font-bold text-[#d4a843]">{referee.name?.slice(0, 2).toUpperCase()}</span>}<div className="min-w-0"><p className="font-bold text-[#17120f]">{referee.name}</p><p className="mt-0.5 truncate text-[11px] text-[#8a8178]">{referee.email || referee.phone || 'Kontak belum dicatat'}</p></div></div></td>
                                         <td data-label="Tingkatan" className="px-4 py-3.5"><span className="rounded-lg border border-[#e6dfd6] bg-[#f7f4ef] px-2.5 py-1 text-xs font-bold">{referee.dan_grade}</span></td>
                                         <td data-label="Sertifikasi" className="px-4 py-3.5"><span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700"><i className="fa-solid fa-certificate text-[10px]" aria-hidden="true" />{referee.license}</span></td>
                                         <td data-label="Daerah" className="px-4 py-3.5 text-[#6f675f]">{referee.region}</td>
                                         <td data-label="Peran Event" className="px-4 py-3.5 font-semibold">{referee.role_label}</td>
                                         <td data-label="Status" className="px-4 py-3.5"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${referee.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}><span className={`h-1.5 w-1.5 rounded-full ${referee.is_active ? 'bg-emerald-500' : 'bg-slate-400'}`} />{referee.is_active ? 'Aktif' : 'Tidak Aktif'}</span></td>
-                                        {canManageEventReferees && <td data-label="Aksi" className="px-4 py-3.5"><div className="flex justify-end gap-2"><Button type="button" variant="outline" size="xs" onClick={() => openEdit(referee)} iconLeft={<i className="fa-solid fa-pen" aria-hidden="true" />}>Edit</Button><Button type="button" variant="danger" size="xs" onClick={() => setDeletingReferee(referee)} aria-label={`Hapus ${referee.name} dari event`}><i className="fa-solid fa-trash" aria-hidden="true" /></Button></div></td>}
+                                        {canManageEventReferees && <td data-label="Aksi" className="px-4 py-3.5"><div className="flex justify-end gap-2"><Button type="button" variant="outline" size="xs" onClick={() => openEdit(referee)} iconLeft={<i className="fa-solid fa-pen" aria-hidden="true" />}>Edit</Button><Button type="button" variant="danger" size="xs" onClick={() => { setRemoveError(''); setDeletingReferee(referee); }} aria-label={`Hapus ${referee.name} dari event`}><i className="fa-solid fa-trash" aria-hidden="true" /></Button></div></td>}
                                     </tr>
                                 ))}
                             </tbody>
@@ -226,7 +336,7 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
                 </section>
             </div>
 
-            <Modal isOpen={Boolean(editingReferee)} onClose={closeEditor} title={editingReferee?.mode === 'edit' ? 'Edit Data Wasit' : 'Tambah Wasit Event'} subtitle="Data ini digunakan pada penugasan dan laporan penilaian." size="2xl" footer={<><Button type="button" variant="outline" onClick={closeEditor} disabled={form.processing}>Batal</Button><Button type="submit" form="event-referee-form" loading={form.processing}>{editingReferee?.mode === 'edit' ? 'Simpan Perubahan' : 'Tambah Wasit'}</Button></>}>
+            <Modal isOpen={Boolean(editingReferee)} onClose={closeEditor} title={editingReferee?.mode === 'edit' ? 'Edit Data Wasit' : 'Tambah Wasit Event'} subtitle="Data ini digunakan pada penugasan dan laporan penilaian." size="2xl" footer={<><Button type="button" variant="outline" onClick={closeEditor} disabled={form.processing}>Batal</Button><Button type="submit" form="event-referee-form" loading={form.processing} disabled={editingReferee?.mode === 'create' && form.data.source === 'existing' && (!form.data.referee_id || catalogLoading || Boolean(catalogError))}>{editingReferee?.mode === 'edit' ? 'Simpan Perubahan' : 'Tambah Wasit'}</Button></>}>
                 <form id="event-referee-form" onSubmit={submitReferee} className="grid gap-4 sm:grid-cols-2">
                     {editingReferee?.mode === 'create' && (
                         <div className="sm:col-span-2">
@@ -235,7 +345,9 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
                     )}
                     {editingReferee?.mode === 'create' && form.data.source === 'existing' ? (
                         <>
-                            <Combobox label="Wasit dari master" required value={form.data.referee_id} onChange={(value) => form.setData('referee_id', value)} options={availableReferees.map((referee) => ({ value: referee.id, label: referee.name, sublabel: referee.sublabel }))} error={form.errors.referee_id} placeholder="Cari nama, lisensi, atau daerah..." emptyMessage="Semua Wasit master sudah masuk ke event ini." containerClassName="sm:col-span-2" />
+                            {catalogLoading && <div role="status" className="sm:col-span-2"><span className="sr-only">Memuat master wasit…</span><div aria-hidden="true" className="h-11 rounded-lg bg-slate-100 motion-safe:animate-pulse dark:bg-slate-800" /></div>}
+                            {catalogError && <p role="alert" className="sm:col-span-2 text-sm text-rose-700 dark:text-rose-300">{catalogError} <button type="button" onClick={loadCatalog} className="underline">Coba lagi</button></p>}
+                            <Combobox label="Wasit dari master" required value={form.data.referee_id} onChange={(value) => form.setData('referee_id', value)} disabled={catalogLoading || Boolean(catalogError)} options={(availableReferees || []).map((referee) => ({ value: referee.id, label: referee.name, sublabel: referee.sublabel }))} error={form.errors.referee_id} placeholder="Cari nama, lisensi, atau daerah..." emptyMessage="Semua Wasit master sudah masuk ke event ini." containerClassName="sm:col-span-2" />
                             <Combobox label="Peran di event" required value={form.data.role} onChange={(value) => form.setData('role', value)} options={roleOptions} error={form.errors.role} clearable={false} containerClassName="sm:col-span-2" />
                         </>
                     ) : <>
@@ -258,7 +370,9 @@ export default function ArbitrationReferee({ referees = [], availableReferees = 
                 </form>
             </Modal>
 
-            <AlertConfirm isOpen={Boolean(deletingReferee)} title="Hapus Wasit dari event?" message={`${deletingReferee?.name || 'Wasit'} akan dilepas dari event dan penugasan courtnya dibersihkan. Riwayat penilaian tetap disimpan.`} confirmText="Hapus dari Event" onConfirm={removeReferee} onCancel={() => setDeletingReferee(null)} />
+            <AlertConfirm isOpen={Boolean(deletingReferee)} title="Hapus Wasit dari event?" message={`${deletingReferee?.name || 'Wasit'} akan dilepas dari event dan penugasan courtnya dibersihkan. Riwayat penilaian tetap disimpan.`} confirmText="Hapus dari Event" onConfirm={removeReferee} onCancel={() => !isRemoving && setDeletingReferee(null)}
+                isLoading={isRemoving}
+                error={removeError} />
         </AdminLayout>
     );
 }

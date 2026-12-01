@@ -1,0 +1,51 @@
+# V7 — Smart Perkemi V2 component architecture and mandatory audit
+
+## 34. Actual repository baseline and discovery
+The user supplied this top-level listing, not a recursive inspection:
+
+```text
+resources/js/Components/
+├── Admin/
+├── Charts/
+├── PublicSiteChrome.jsx
+├── Tiebreak/
+├── Tournament/
+├── UI/
+└── index.js
+```
+
+Treat these paths and exact capitalization as the initial discovery seed. Verify every entry on disk, including nested files, and discover other component directories, Pages, Layouts, hooks, styles, aliases and feature modules wherever actually present. Do not assume an illustrative lowercase `components/` from V5 exists. Do not create a parallel lowercase directory, rename files for aesthetics, or assume all source is TypeScript. Audit JSX, TSX, JS and TS, CSS and associated tests. Respect existing project conventions and mixed-language compatibility.
+
+### 34.1 Read-only preflight
+From repository root, inspect `git status --short`, `git ls-files resources/js`, `find resources/js/Components -type f`, package manifests/lockfiles, Vite aliases, tsconfig/jsconfig, lint configuration, page resolver and existing tests. Use `rg` or available equivalents to trace imports, exports, re-exports, lazy imports, glob resolution and component usages. Include untracked source without traversing node_modules/vendor. Do not expose secrets or modify code during inventory. Record command and exit status. Check exact path case against tracked files; a successful build on case-insensitive macOS does not prove Linux compatibility. Check case-folded path collisions, aliases, dynamic imports and filename casing; verify with a case-sensitive CI or isolated Linux build where available. Never change global git case settings to mask issues. If a case-only rename is justified use a reversible intermediate git move and update all consumers.
+
+### 34.2 Mandatory ownership and coverage matrix
+| Observed path | Audit responsibility (verify actual implementation) |
+|---|---|
+| `Components/UI/` | Shared primitives, buttons, inputs, selects, dialogs, drawers, tabs, tables, status, feedback, skeletons and accessibility |
+| `Components/Admin/` | Authorized admin composition, headers, filters, actions, event context, role visibility and reusable admin patterns |
+| `Components/Charts/` | Dataset bounds, chart imports, responsive dimensions, labels/units, accessible alternatives, loading, empty/error and cleanup |
+| `Components/Tournament/` | Tournament workflow, draws/brackets, match state, live updates, ordering and business-rule parity where applicable |
+| `Components/Tiebreak/` | Tie resolution display, authoritative ranking rules, ordering, precision, edge cases and deterministic tests where applicable |
+| `Components/PublicSiteChrome.jsx` | Public shell, navigation, responsive menu, focus, public/private data boundaries, metadata integration and asset cost |
+| `Components/index.js` | Public export contract, duplicate or missing exports, circular dependencies, eager imports, side effects and actual bundle impact |
+
+These are investigation areas, not confirmed features or prescribed filenames. Inspect actual source and call sites. Include all nested components and other discovered directories in a full audit; for a narrow task inspect impacted dependencies and document exclusions.
+
+## 35. Reuse-first architecture
+Before writing a component, search existing implementations and variants, inspect their prop contracts, consumers, styling, accessible behavior and loading states. Prefer reuse or compatible extension. Extract shared components only for genuinely repeated behavior; keep domain-specific components with their owning feature. UI primitives must not fetch event data or import Tournament, Tiebreak or Admin domain logic. Avoid reverse dependencies and circular barrel imports. Do not move business rules into visual components. Keep pages responsible for orchestration and server props, hooks for cohesive state/side effects, and server authoritative for permissions and competition results. Keep existing public exports stable or migrate every consumer with tests. Use direct or lazy imports where measured to avoid pulling chart or tournament code into unrelated pages; do not ban barrel exports indiscriminately. Verify actual production manifest and transfer costs.
+
+### 35.1 Required component capability checks
+Check whether these capabilities exist and are reused where applicable: Button/IconButton, Input/Textarea, Select/Combobox, Checkbox/Radio/Switch, field labels/errors, Dialog/AlertDialog, Drawer, Popover/Menu/Tooltip, Tabs, Table/DataTable, Pagination, Search/Filter toolbar, Status, Toast/Alert, Empty/Error/Retry, Skeleton, PageHeader and Section layout. These names describe capabilities, not mandatory new files. Record existing owner, path, variants and consumers. If missing and required for an actual workflow, implement using existing primitives and tokens. Do not add unused components or duplicate shadcn/Radix/native controls. Verify portal layering, focus restoration, Escape behavior, keyboard interactions, disabled/pending semantics, validation and accessible names. Do not replace native semantics with clickable divs. Apply section 32 baseline, section 19 information preservation and section 22 loading rules to shared components and all affected consumers.
+
+### 35.2 JS/TS and component contract
+Inspect existing compiler and lint coverage for JS/JSX and TS/TSX. Preserve `PublicSiteChrome.jsx` and `index.js` unless a specific migration is justified. Avoid bulk rename or mandatory TypeScript conversion. For new or migrated TypeScript code use explicit prop types and narrow unions for workflow states; validate external data at appropriate boundaries. Avoid unsafe assertions, unnecessary any, duplicated server props, state mirroring, unbounded list rendering and arbitrary memoization. Preserve refs, controlled/uncontrolled behavior, stable keys, default values, callback semantics, form submissions, route parameters and existing test behavior. Review mixed-responsibility files above V5 soft targets; do not split solely for line count.
+
+## 36. Tournament, Tiebreak, charts and public acceptance
+Discover actual competition regulations and domain contracts in repository, tests and authorized project documentation. Never invent scoring, tiebreak order, seeding, elimination, ranking or match progression rules from component names. Characterize existing authoritative backend results; test ties, missing or incomplete results, equal scores, disqualification, corrections, concurrent updates and deterministic ordering only where relevant. Preserve exact IDs, units, precision, match relationships and permissions. Real-time subscriptions, if present, must be scoped, deduplicated, cleaned up on unmount and scope changes; handle reconnect, out-of-order events and reconciliation without overwriting newer results. Never expose unpublished results or private records on public pages. For charts use bounded server-side aggregates, honest axes and accessible text/table alternatives where useful; avoid huge DOM/SVG trees and unnecessary chart libraries on other routes. Public chrome must preserve legitimate public branding and responsive navigation; do not force admin density or authenticated shell on public pages. Verify public routes, guest/auth transitions and metadata without exposing private props.
+
+## 37. Component verification and deliverables
+For full scope report each discovered file or grouped leaf component with path, owner, consumers, source type, exports, duplicates, accessibility/loading coverage, dependency risks, decision (reuse/extend/merge/refactor/retain/remove with evidence), tests and status. Record every listed top-level entry even if missing, blocked or unchanged. Identify duplicate primitives by behavior, not merely name. Remove dead code only after checking dynamic imports, route resolution, indirect exports and tests; do not delete untracked user work. Capture before/after screenshots for affected consumers at representative desktop/tablet/mobile widths, supported themes and real states. Run installed build/lint/typecheck/tests; verify case-sensitive resolution, no broken export/import, no new circular dependencies, no unrelated chunk regression, correct permissions, stable skeleton geometry and no lost data/actions. Record existing failures separately. For shared primitive changes test representative consumers across Admin, Tournament, Tiebreak and public screens as applicable. Deliver component inventory, reuse/missing-capability matrix, import/export graph findings, before/after folder tree, regression evidence and explicit blockers. Never claim full coverage from `ls` alone.
+
+## 38. Installed skill discovery tailored to this project
+Re-scan global `~/.agents/skills`, `~/.codex/skills`, `~/.gemini/skills` and relevant project `.agents/skills`, `.agent/skills`, `.claude/skills`, `.ai/skills`; inspect actual agent discovery and scoped rules, including AGENTS.md and GEMINI.md. The earlier user terminal output showed UI/UX Pro Max, antislop family, gemini-frontend-design, frontend-design, design-system, shadcn, premium-react-inertia, web-design-guidelines, laravel-best-practices, inertia-react-development, react-best-practices, tailwindcss-development, infer-conventions, performance, core-web-vitals, web-quality-audit, accessibility, accessibility-compliance, security-audit, testing-best-practices, review-security and echo-development. Treat this as historical evidence, not current activation. Impeccable and Baseline UI were found in search results only; verify installation of `impeccable`, `baseline-ui`, and optional `polish`, `critique`, `audit`, `adapt`, `optimize`, `distill`, `quieter`, `clarify`, `animate`, `fixing-accessibility`, `fixing-motion-performance`, `fixing-metadata` before use. Check name collisions, source, symlinks, duplicate versions and actual read/activation; do not install or move skills automatically. Distinguish Framer site skills from Motion for React. Select relevant skills by phase rather than loading all for every task. Both Codex and Gemini must follow identical project component and baseline gates, using their available tools and reporting limitations.

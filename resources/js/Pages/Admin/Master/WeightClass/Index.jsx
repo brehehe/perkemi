@@ -1,3 +1,4 @@
+import MasterListSearch, { useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -26,7 +27,7 @@ export default function WeightClassIndex({
     filters = { search: '' },
     auth = {},
 }) {
-    const [search, setSearch] = useState(filters.search || '');
+    const list = useMasterList({ url: '/admin/master/weight-class', only: ['weightClasses'], appliedSearch: filters.search });
     const [editingWeightClass, setEditingWeightClass] = useState(null);
     const [deletingWeightClass, setDeletingWeightClass] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -88,11 +89,6 @@ export default function WeightClassIndex({
         }
     };
 
-    const applySearch = (event) => {
-        event.preventDefault();
-        router.get('/admin/master/weight-class', { search }, { preserveState: true, replace: true });
-    };
-
     return (
         <AdminLayout auth={auth} title="Master Berat Badan">
             <Head title="Master Berat Badan - Smart Perkemi" />
@@ -133,20 +129,12 @@ export default function WeightClassIndex({
                 {/* ════ TABLE CONTAINER & SEARCH BAR ════ */}
                 <div className="overflow-hidden rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <form onSubmit={applySearch} className="w-full sm:max-w-sm">
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder="Cari nama kelas berat..."
-                                iconLeft={<i className="fa-solid fa-magnifying-glass" />}
-                                clearable
-                                onClear={() => {
-                                    setSearch('');
-                                    router.get('/admin/master/weight-class', { search: '' }, { preserveState: true, replace: true });
-                                }}
-                                size="sm"
-                            />
-                        </form>
+                        <MasterListSearch
+                            list={list}
+                            label="Cari kelas berat"
+                            placeholder="Cari nama kelas berat..."
+                            applySearch={(search) => list.visit({ search })}
+                        />
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <strong className="text-slate-900 dark:text-white">{weightClasses.total || 0}</strong> kelas terdaftar
                         </span>
@@ -154,7 +142,7 @@ export default function WeightClassIndex({
 
                     {weightClasses.data?.length ? (
                         <>
-                            <TableContainer ariaLabel="Tabel master kelas berat badan">
+                            <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel master kelas berat badan">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
                                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-[#ede9e1] dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-bold tracking-wider">
@@ -231,15 +219,16 @@ export default function WeightClassIndex({
                             <Pagination
                                 pagination={weightClasses}
                                 label="kelas"
-                                onPageChange={(page) => router.get('/admin/master/weight-class', { search, page }, { preserveState: true })}
+                                disabled={list.pendingQuery !== null}
+                                onPageChange={(page) => list.visit({ ...filters, page }, { replace: false })}
                             />
                         </>
                     ) : (
                         <div className="p-8">
                             <EmptyState
-                                title="Belum ada kelas berat"
-                                description="Tambahkan kelas berat agar batas Randori dapat dipilih konsisten pada setiap event."
-                                action={<Button onClick={openCreate}>Tambah Kelas Berat</Button>}
+                                title={filters.search ? 'Tidak ada hasil pencarian' : 'Belum ada kelas berat'}
+                                description={filters.search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan kelas berat agar batas Randori dapat dipilih konsisten pada setiap event.'}
+                                action={filters.search ? <Button onClick={() => { list.setSearch(''); list.visit({ search: '' }); }}>Hapus pencarian</Button> : <Button onClick={openCreate}>Tambah Kelas Berat</Button>}
                             />
                         </div>
                     )}

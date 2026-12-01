@@ -14,6 +14,7 @@ use App\Models\Registration;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -100,8 +101,11 @@ test('wizard saves a new contingent, officials, athletes, teams, and payment rev
     $sourceOfficial = Official::create(['contingent_id' => $source->id, 'name' => 'Pelatih Sumber', 'role' => 'Pelatih', 'phone' => '081234567898']);
     $sourceAthlete = Athlete::create(['contingent_id' => $source->id, 'name' => 'Atlet Sumber', 'gender' => 'male', 'kyu_dan' => 'Kyu 2']);
     $this->actingAs($admin)->get("{$base}/detail")
-        ->assertInertia(fn (Assert $page) => $page->has('availableOfficials', 1)->has('athletes', 3)
-            ->where('athletes.0.contingent_id', $registration->contingent_id));
+        ->assertInertia(fn (Assert $page) => $page
+            ->loadDeferredProps('registration-officials', fn (Assert $officials) => $officials->has('availableOfficials', 1))
+            ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+                ->has('athletes', 3)
+                ->where('athletes.0.contingent_id', $registration->contingent_id)));
     $this->actingAs($admin)->post("{$base}/officials/copy", ['official_id' => $sourceOfficial->id])->assertSessionHasNoErrors();
     $this->actingAs($admin)->post("{$base}/athletes/copy", ['athlete_id' => $sourceAthlete->id])->assertSessionHasNoErrors();
     $this->assertDatabaseHas('officials', ['contingent_id' => $registration->contingent_id, 'name' => 'Pelatih Sumber']);
@@ -253,9 +257,29 @@ test('logged in contingent sees its own data and can continue the wizard', funct
     $this->actingAs($owner)->post($base, ['event_id' => $event->id, 'contingent_id' => $owned->id])
         ->assertRedirect()->assertSessionHasNoErrors();
     $registration = Registration::query()->sole();
-    $this->actingAs($owner)->get("{$base}/{$registration->id}/detail")
+    $detailUrl = "{$base}/{$registration->id}/detail?step=3&event_id={$event->id}";
+    $initial = $this->actingAs($owner)->get($detailUrl);
+    $initial
         ->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/WizardDetail')
             ->where('registration.contingent.name', 'Dojo Sendiri'));
+
+    DB::enableQueryLog();
+    try {
+        $this->get($detailUrl, [
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => $initial->inertiaPage()['version'],
+            'X-Inertia-Partial-Component' => 'Admin/Registration/WizardDetail',
+            'X-Inertia-Partial-Data' => 'athletes,categories,teamTechniques,techniques',
+        ])->assertOk()
+            ->assertJsonStructure(['props' => ['athletes', 'categories', 'teamTechniques', 'techniques']])
+            ->assertJsonMissingPaths(['props.paymentMethods', 'props.officials']);
+
+        expect(collect(DB::getQueryLog())->pluck('query')->implode(' '))->not->toContain('event_payment_method', 'from "officials"');
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
     $this->actingAs($owner)->patch("{$base}/{$registration->id}/contingent", [
         'city' => 'Surabaya', 'name' => 'Dojo Sendiri', 'manager_name' => 'Sensei Pemilik',
         'phone' => '081234567890', 'email' => 'owner@example.com', 'address' => 'Jalan Kempo',
@@ -349,7 +373,8 @@ test('verified registration is locked for its contingent but remains editable by
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Registration/WizardDetail')
             ->where('registrationLocked', true)
-            ->where('canManage', false));
+            ->where('canManage', false)
+            ->has('availableOfficials', 0));
 
     $this->actingAs($owner)->patch("{$base}/contingent", $contingentPayload)
         ->assertSessionHasErrors('registration');

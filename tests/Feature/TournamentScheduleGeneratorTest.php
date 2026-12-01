@@ -220,14 +220,96 @@ test('independent embu category fills the second court at session start while sh
     $independentCategoryStart = TournamentMatch::query()
         ->where('event_match_category_id', $categories[2]->id)
         ->min('scheduled_start_at');
+    $scheduledSlots = TournamentMatch::query()
+        ->whereBelongsTo($event)
+        ->whereNotNull('scheduled_start_at')
+        ->get()
+        ->map(fn (TournamentMatch $match): string => $match->event_court_id.'|'.$match->scheduled_start_at->toDateTimeString());
 
     expect($courtStartTimes->keys()->sort()->values()->all())->toBe($courts->pluck('id')->sort()->values()->all())
         ->and($courtStartTimes->values()->unique()->all())->toBe(['08:00'])
         ->and(CarbonImmutable::parse($sharedCategoryStart)->format('H:i'))->toBe('08:40')
-        ->and(CarbonImmutable::parse($independentCategoryStart)->format('H:i'))->toBe('08:00');
+        ->and(CarbonImmutable::parse($independentCategoryStart)->format('H:i'))->toBe('08:00')
+        ->and($scheduledSlots)->toHaveCount(16)
+        ->and($scheduledSlots->unique())->toHaveCount(16);
 });
 
-test('embu and randori category blocks remain consecutive after schedule regeneration', function () {
+test('independent pool blocks leave a match unscheduled when its athlete is busy on the other court', function () {
+    $event = Event::query()->create([
+        'name' => 'Event Jadwal Satu Slot',
+        'slug' => 'event-jadwal-satu-slot',
+        'venue' => 'GOR Kempo',
+        'city' => 'Surabaya',
+        'start_date' => '2026-11-07',
+        'end_date' => '2026-11-07',
+        'match_duration_minutes' => 10,
+        'minimum_rest_minutes' => 10,
+        'status' => 'open_registration',
+        'is_active' => true,
+    ]);
+    foreach ([1, 2] as $number) {
+        EventCourt::query()->create([
+            'event_id' => $event->id,
+            'name' => "Court {$number}",
+            'order' => $number,
+            'is_active' => true,
+        ]);
+    }
+    Rundown::query()->create([
+        'event_id' => $event->id,
+        'date' => '2026-11-07 08:00:00',
+        'end_time' => '2026-11-07 08:10:00',
+        'name' => 'Sesi Pagi',
+        'type' => 'Pertandingan',
+        'is_match_session' => true,
+        'order' => 1,
+    ]);
+    $category = EventMatchCategory::query()->create([
+        'event_id' => $event->id,
+        'name' => 'Embu Multi Pool',
+        'type' => 'embu',
+        'gender' => 'male',
+        'capacity' => 8,
+        'order' => 1,
+        'is_active' => true,
+    ]);
+    $drawing = TournamentDrawing::query()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'status' => 'generated',
+        'bracket_type' => 'embu_direct_final',
+        'participant_count' => 3,
+        'contingent_count' => 3,
+        'generated_at' => now(),
+    ]);
+    $sharedAthlete = (string) Str::uuid();
+    foreach (['A' => $sharedAthlete, 'B' => $sharedAthlete, 'C' => (string) Str::uuid()] as $pool => $athleteId) {
+        TournamentMatch::query()->create([
+            'tournament_drawing_id' => $drawing->id,
+            'event_id' => $event->id,
+            'event_match_category_id' => $category->id,
+            'phase' => 'preliminary',
+            'pool' => $pool,
+            'round_label' => 'Babak Penyisihan',
+            'match_sequence' => ord($pool) - ord('A') + 1,
+            'bracket_position' => ord($pool) - ord('A') + 1,
+            'participant_label' => "Tim {$pool}",
+            'status' => 'pending',
+            'is_bye' => false,
+            'metadata' => ['athlete_ids' => [$athleteId]],
+        ]);
+    }
+
+    app(TournamentScheduleGenerator::class)->schedule($event);
+
+    $scheduled = $category->tournamentMatches()->whereNotNull('scheduled_start_at')->get();
+
+    expect($scheduled->whereIn('pool', ['A', 'B']))->toHaveCount(1)
+        ->and($scheduled->where('pool', 'C'))->toHaveCount(1)
+        ->and($scheduled->pluck('event_court_id')->unique())->toHaveCount(2);
+});
+
+test('all standard preliminaries precede all finals with the event rest interval after regeneration', function () {
     $event = Event::query()->create([
         'name' => 'Event Jadwal Semua Nomor Rapat',
         'slug' => 'event-jadwal-semua-nomor-rapat',
@@ -337,10 +419,10 @@ test('embu and randori category blocks remain consecutive after schedule regener
 
     expect($embuMatches->pluck('event_court_id')->unique()->all())->toBe([$court->id])
         ->and($embuMatches->map(fn (TournamentMatch $match): string => $match->scheduled_start_at->format('H:i'))->all())
-        ->toBe(['08:00', '08:10', '08:20'])
+        ->toBe(['08:00', '08:10', '08:50'])
         ->and($randoriMatches->pluck('event_court_id')->unique()->all())->toBe([$court->id])
         ->and($randoriMatches->map(fn (TournamentMatch $match): string => $match->scheduled_start_at->format('H:i'))->all())
-        ->toBe(['08:30', '08:40', '08:50'])
+        ->toBe(['08:20', '08:30', '09:00'])
         ->and($embuMatches->concat($randoriMatches)->every(
             fn (TournamentMatch $match): bool => $match->scheduled_start_at->diffInMinutes($match->scheduled_end_at) === 10.0,
         ))->toBeTrue();

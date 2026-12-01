@@ -29,7 +29,7 @@ test('event detail page includes arbitrationSummary prop', function () {
     ]);
 
     $this->actingAs($user)
-        ->get(route('admin.master.event.detail', $event))
+        ->get(route('admin.master.event.detail', ['event' => $event, 'tab' => 'officials_roster']))
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Master/Event/Detail')

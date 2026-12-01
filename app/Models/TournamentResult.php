@@ -22,6 +22,7 @@ class TournamentResult extends Model
         'athlete_id',
         'contingent_name',
         'rank',
+        'pool',
         'match_category',
         'is_exhibition',
     ];

@@ -19,9 +19,10 @@ class KyuController extends Controller
         $likeOperator = config('database.default') === 'pgsql' ? 'ilike' : 'like';
 
         $kyus = Kyu::query()
-            ->when($search, fn ($query) => $query->where('name', $likeOperator, "%{$search}%"))
+            ->when($search !== '', fn ($query) => $query->where('name', $likeOperator, "%{$search}%"))
             ->orderBy('order')
             ->orderByDesc('name')
+            ->orderBy('id')
             ->paginate(15)
             ->withQueryString();
 

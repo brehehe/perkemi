@@ -110,6 +110,38 @@ class EventDetailController extends Controller
     }
 
     /**
+     * Update or reset festival & custom time assessment, penalties, and fines.
+     */
+    public function updateFestivalRules(Request $request, Event $event): RedirectResponse
+    {
+        $validated = $request->validate([
+            'reset_to_default' => ['nullable', 'boolean'],
+            'time_rules' => ['nullable', 'array'],
+            'penalties_and_fines' => ['nullable', 'array'],
+        ]);
+
+        if (! empty($validated['reset_to_default'])) {
+            $config = $event->festival_config ?? [];
+            unset($config['time_rules'], $config['penalties_and_fines']);
+            $event->update(['festival_config' => $config]);
+
+            return back()->with('success', 'Aturan penilaian waktu dan denda berhasil dikembalikan ke nilai default PP Piala KONI.');
+        }
+
+        $config = $event->festival_config ?? [];
+        if (isset($validated['time_rules'])) {
+            $config['time_rules'] = $validated['time_rules'];
+        }
+        if (isset($validated['penalties_and_fines'])) {
+            $config['penalties_and_fines'] = $validated['penalties_and_fines'];
+        }
+
+        $event->update(['festival_config' => $config]);
+
+        return back()->with('success', 'Pengaturan kustom penilaian waktu dan denda festival berhasil disimpan.');
+    }
+
+    /**
      * Update general event details.
      */
     public function updateGeneral(UpdateEventGeneralRequest $request, Event $event): RedirectResponse

@@ -36,12 +36,10 @@ class TournamentScheduleGenerator
         }
 
         $duration = max(1, (int) $event->match_duration_minutes);
-        // Sesuai kebutuhan panitia: jangan ada slot kosong di jadwal pertandingan.
-        // Penjadwalan otomatis mengisi setiap slot berurutan tanpa jeda jeda kosong.
-        // Panitia/koordinator tetap dapat menggeser/menukar jadwal secara manual jika diperlukan.
         $rest = max(0, (int) $event->minimum_rest_minutes);
-        $breaks = $this->getEventBreaks($event);
+        $breaks = $this->protectedBreakIntervals($event);
         $slots = $this->slots($courts, $sessions, $duration, $breaks);
+        [$slotIndexesByCourt, $slotPositionsByIndex] = $this->indexSlotsByCourt($slots);
 
         $event->tournamentMatches()
             ->whereHas('drawing', fn ($query) => $query->where('status', 'generated'))
@@ -68,35 +66,47 @@ class TournamentScheduleGenerator
         $usedSlotIndexes = [];
         $athleteAvailableAt = [];
         $athleteBusyUntil = [];
-        $notBefore = null;
+        $pendingScheduleUpdates = [];
+        $lastEarlyEnd = null;
+        $earlyRoundsComplete = true;
 
-        foreach (['embu', 'randori'] as $matchType) {
-            $typeMatches = $matches
-                ->filter(fn (TournamentMatch $match): bool => $match->matchCategory?->type === $matchType)
-                ->values();
+        foreach ($matches->groupBy(fn (TournamentMatch $match): int => $match->phase === 'final' ? 1 : 0)->sortKeys() as $stage => $stageMatches) {
+            $notBefore = $stage === 1 ? $lastEarlyEnd?->addMinutes($rest) : null;
 
-            if ($typeMatches->isEmpty()) {
-                continue;
+            foreach ($stageMatches->groupBy(fn (TournamentMatch $match): ?string => $match->matchCategory?->type) as $typeMatches) {
+                $result = $this->scheduleMatchType(
+                    $typeMatches,
+                    $slots,
+                    $slotIndexesByCourt,
+                    $slotPositionsByIndex,
+                    $usedSlotIndexes,
+                    $athleteAvailableAt,
+                    $athleteBusyUntil,
+                    $rest,
+                    $notBefore,
+                    $pendingScheduleUpdates,
+                );
+
+                if ($stage === 0 && $result['last_end'] && (! $lastEarlyEnd || $result['last_end']->greaterThan($lastEarlyEnd))) {
+                    $lastEarlyEnd = $result['last_end'];
+                }
+
+                if ($stage === 0 && ! $result['complete']) {
+                    $earlyRoundsComplete = false;
+                }
             }
 
-            $result = $this->scheduleMatchType(
-                $typeMatches,
-                $slots,
-                $usedSlotIndexes,
-                $athleteAvailableAt,
-                $athleteBusyUntil,
-                $rest,
-                $notBefore,
-            );
-
-            if (! $result['complete']) {
+            if (! $earlyRoundsComplete) {
                 break;
             }
-
-            if ($matchType === 'embu') {
-                $this->resequenceEmbuMatches($typeMatches);
-            }
         }
+
+        $embuMatches = $matches->filter(fn (TournamentMatch $match): bool => $match->matchCategory?->type === 'embu');
+        if ($embuMatches->every(fn (TournamentMatch $match): bool => $match->scheduled_start_at !== null)) {
+            $this->resequenceEmbuMatches($embuMatches);
+        }
+
+        $this->bulkUpdateScheduleMatches($pendingScheduleUpdates);
     }
 
     /**
@@ -120,22 +130,28 @@ class TournamentScheduleGenerator
             ->get();
     }
 
+    /** @return Collection<int, array{start: CarbonImmutable, end: CarbonImmutable}> */
+    public function protectedBreakIntervals(Event $event): Collection
+    {
+        return $this->getEventBreaks($event)->map(function ($break): array {
+            $start = CarbonImmutable::instance($break->date);
+
+            return [
+                'start' => $start,
+                'end' => $break->end_time ? CarbonImmutable::instance($break->end_time) : $start->addHour(),
+            ];
+        });
+    }
+
     /**
      * @param  Collection<int, mixed>  $courts
      * @param  Collection<int, mixed>  $sessions
-     * @param  Collection<int, mixed>|null  $breaks
+     * @param  Collection<int, array{start: CarbonImmutable, end: CarbonImmutable}>  $breakIntervals
      * @return Collection<int, array{court_id: string, court_priority: int, rundown_id: string, start: CarbonImmutable, end: CarbonImmutable}>
      */
-    private function slots(Collection $courts, Collection $sessions, int $duration, ?Collection $breaks = null): Collection
+    private function slots(Collection $courts, Collection $sessions, int $duration, Collection $breakIntervals): Collection
     {
         $slots = collect();
-
-        $breakIntervals = ($breaks ?? collect())->map(function ($b) {
-            $bStart = CarbonImmutable::instance($b->date);
-            $bEnd = $b->end_time ? CarbonImmutable::instance($b->end_time) : $bStart->addHour();
-
-            return ['start' => $bStart, 'end' => $bEnd];
-        });
 
         foreach ($sessions as $session) {
             $start = CarbonImmutable::instance($session->date);
@@ -173,36 +189,43 @@ class TournamentScheduleGenerator
     /**
      * @param  Collection<int, TournamentMatch>  $matches
      * @param  Collection<int, array{court_id: string, court_priority: int, rundown_id: string, start: CarbonImmutable, end: CarbonImmutable}>  $slots
+     * @param  array<string, list<int>>  $slotIndexesByCourt
+     * @param  array<int, int>  $slotPositionsByIndex
      * @param  array<int, true>  $usedSlotIndexes
      * @param  array<string, CarbonImmutable>  $athleteAvailableAt
      * @param  array<string, CarbonImmutable>  $athleteBusyUntil
+     * @param  array<string, array{event_court_id: string, rundown_id: string, scheduled_start_at: string, scheduled_end_at: string}>  $pendingScheduleUpdates
      * @return array{complete: bool, last_end: CarbonImmutable|null}
      */
     private function scheduleMatchType(
         Collection $matches,
         Collection $slots,
+        array $slotIndexesByCourt,
+        array $slotPositionsByIndex,
         array &$usedSlotIndexes,
         array &$athleteAvailableAt,
         array &$athleteBusyUntil,
         int $rest,
         ?CarbonImmutable $notBefore,
+        array &$pendingScheduleUpdates = [],
     ): array {
         $matchesByCategory = $matches
-            ->groupBy('event_match_category_id')
+            ->groupBy(fn (TournamentMatch $match): string => $match->event_match_category_id.':'.$match->scoringPanelKey())
             ->map(fn (Collection $categoryMatches) => $categoryMatches->sortBy('match_sequence')->values())
             ->values();
+        $candidateCourtIndexes = $notBefore
+            ? array_map(fn (array $indexes): array => array_values(array_filter(
+                $indexes,
+                fn (int $index): bool => $slots[$index]['start']->greaterThanOrEqualTo($notBefore),
+            )), $slotIndexesByCourt)
+            : $slotIndexesByCourt;
         $lastEnd = null;
 
-        // Try passes prioritizing contiguous allocation without internal gaps ("Slot kosong") on active courts:
-        // 1. Contiguous allocation with full rest (15 mins) and no fallback.
-        // 2. Contiguous allocation with direct non-concurrent availability (no playing two courts at once).
-        // 3. Contiguous allocation with fallback to candidate with longest rest.
-        // 4. (Last resort only) Non-contiguous allocation if court session capacity is constrained.
+        // Prefer the configured rest, then allow a shorter gap between matches if necessary.
         $passes = [
-            ['preferContiguous' => true, 'useDirectBusy' => false, 'allowFallback' => false],
-            ['preferContiguous' => true, 'useDirectBusy' => true, 'allowFallback' => false],
-            ['preferContiguous' => true, 'useDirectBusy' => true, 'allowFallback' => true],
-            ['preferContiguous' => false, 'useDirectBusy' => true, 'allowFallback' => true],
+            ['preferContiguous' => true, 'useDirectBusy' => false],
+            ['preferContiguous' => true, 'useDirectBusy' => true],
+            ['preferContiguous' => false, 'useDirectBusy' => true],
         ];
 
         while ($matchesByCategory->isNotEmpty()) {
@@ -210,18 +233,30 @@ class TournamentScheduleGenerator
             $selectedAssignments = null;
 
             foreach ($passes as $pass) {
+                $candidateSlotIndexes = $this->candidateSlotIndexes(
+                    $candidateCourtIndexes,
+                    $usedSlotIndexes,
+                    $pass['preferContiguous'],
+                );
+                $earliestCandidateStart = $this->earliestCandidateStart(
+                    $slots,
+                    $candidateSlotIndexes,
+                    $notBefore,
+                );
+
                 foreach ($matchesByCategory as $categoryIndex => $categoryMatches) {
                     $assignments = $this->findConsecutiveCategoryBlock(
                         $categoryMatches,
                         $slots,
+                        $slotIndexesByCourt,
+                        $slotPositionsByIndex,
+                        $candidateSlotIndexes,
                         $usedSlotIndexes,
                         $athleteAvailableAt,
                         $athleteBusyUntil,
                         $notBefore,
-                        $pass['preferContiguous'],
                         $pass['useDirectBusy'],
                         $rest,
-                        $pass['allowFallback'],
                     );
 
                     if ($assignments === null) {
@@ -233,6 +268,10 @@ class TournamentScheduleGenerator
                     if ($selectedAssignments === null) {
                         $selectedCategoryIndex = $categoryIndex;
                         $selectedAssignments = $assignments;
+
+                        if ($earliestCandidateStart && $candidateStart->equalTo($earliestCandidateStart)) {
+                            break;
+                        }
 
                         continue;
                     }
@@ -256,6 +295,11 @@ class TournamentScheduleGenerator
                             $selectedAssignments = $assignments;
                         }
                     }
+
+                    if ($earliestCandidateStart
+                        && $selectedAssignments->first()['slot']['start']->equalTo($earliestCandidateStart)) {
+                        break;
+                    }
                 }
 
                 if ($selectedCategoryIndex !== null && $selectedAssignments !== null) {
@@ -271,12 +315,18 @@ class TournamentScheduleGenerator
                 $match = $assignment['match'];
                 $slot = $assignment['slot'];
                 $usedSlotIndexes[$assignment['slot_index']] = true;
-                $match->update([
+
+                $match->event_court_id = $slot['court_id'];
+                $match->rundown_id = $slot['rundown_id'];
+                $match->scheduled_start_at = $slot['start'];
+                $match->scheduled_end_at = $slot['end'];
+
+                $pendingScheduleUpdates[$match->id] = [
                     'event_court_id' => $slot['court_id'],
                     'rundown_id' => $slot['rundown_id'],
-                    'scheduled_start_at' => $slot['start'],
-                    'scheduled_end_at' => $slot['end'],
-                ]);
+                    'scheduled_start_at' => $slot['start']->toDateTimeString(),
+                    'scheduled_end_at' => $slot['end']->toDateTimeString(),
+                ];
 
                 foreach ($this->athleteIds($match) as $athleteId) {
                     $busyUntil = $slot['end'];
@@ -311,6 +361,9 @@ class TournamentScheduleGenerator
     /**
      * @param  Collection<int, TournamentMatch>  $categoryMatches
      * @param  Collection<int, array{court_id: string, court_priority: int, rundown_id: string, start: CarbonImmutable, end: CarbonImmutable}>  $slots
+     * @param  array<string, list<int>>  $slotIndexesByCourt
+     * @param  array<int, int>  $slotPositionsByIndex
+     * @param  list<int>  $candidateSlotIndexes
      * @param  array<int, true>  $usedSlotIndexes
      * @param  array<string, CarbonImmutable>  $athleteAvailableAt
      * @param  array<string, CarbonImmutable>  $athleteBusyUntil
@@ -319,50 +372,38 @@ class TournamentScheduleGenerator
     private function findConsecutiveCategoryBlock(
         Collection $categoryMatches,
         Collection $slots,
+        array $slotIndexesByCourt,
+        array $slotPositionsByIndex,
+        array $candidateSlotIndexes,
         array $usedSlotIndexes,
         array $athleteAvailableAt,
         array $athleteBusyUntil,
         ?CarbonImmutable $notBefore,
-        bool $preferContiguousOnly = false,
         bool $useDirectBusyOnly = false,
         int $rest = 0,
-        bool $allowFallback = false,
     ): ?Collection {
-        $earliestUnusedByCourt = [];
-        $hasMatchesByCourt = [];
-        foreach ($slots as $slotIndex => $slot) {
-            $courtId = $slot['court_id'];
-            if (isset($usedSlotIndexes[$slotIndex])) {
-                $hasMatchesByCourt[$courtId] = true;
-            } elseif (! isset($earliestUnusedByCourt[$courtId])) {
-                $earliestUnusedByCourt[$courtId] = $slotIndex;
-            }
-        }
+        foreach ($candidateSlotIndexes as $slotIndex) {
+            $slot = $slots->get($slotIndex);
 
-        foreach ($slots as $slotIndex => $slot) {
-            if (isset($usedSlotIndexes[$slotIndex])
+            if (! is_array($slot)
+                || isset($usedSlotIndexes[$slotIndex])
                 || ($notBefore && $slot['start']->lessThan($notBefore))) {
                 continue;
             }
 
             $courtId = $slot['court_id'];
+            $courtSlotIndexes = $slotIndexesByCourt[$courtId] ?? [];
+            $slotPosition = $slotPositionsByIndex[$slotIndex] ?? null;
 
-            if ($preferContiguousOnly && ! empty($hasMatchesByCourt[$courtId])) {
-                $earliest = $earliestUnusedByCourt[$courtId] ?? null;
-                if ($earliest !== null && $slotIndex > $earliest) {
-                    continue;
-                }
+            if ($slotPosition === null) {
+                continue;
             }
 
-            $block = $slots
-                ->filter(fn (array $candidate, int $candidateIndex): bool => $candidateIndex >= $slotIndex
-                    && $candidate['court_id'] === $courtId)
-                ->take($categoryMatches->count())
-                ->map(fn (array $candidate, int $candidateIndex): array => [
-                    'slot' => $candidate,
+            $block = collect(array_slice($courtSlotIndexes, $slotPosition, $categoryMatches->count()))
+                ->map(fn (int $candidateIndex): array => [
+                    'slot' => $slots->get($candidateIndex),
                     'slot_index' => $candidateIndex,
-                ])
-                ->values();
+                ]);
 
             if (! $this->isAvailableMatchSessionBlock($block, $categoryMatches->count(), $usedSlotIndexes)) {
                 continue;
@@ -373,11 +414,82 @@ class TournamentScheduleGenerator
                 $block,
                 $useDirectBusyOnly ? $athleteBusyUntil : $athleteAvailableAt,
                 $useDirectBusyOnly ? 0 : $rest,
-                $allowFallback,
             );
 
             if ($assignments !== null) {
                 return $assignments;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  Collection<int, array{court_id: string, court_priority: int, rundown_id: string, start: CarbonImmutable, end: CarbonImmutable}>  $slots
+     * @return array{0: array<string, list<int>>, 1: array<int, int>}
+     */
+    private function indexSlotsByCourt(Collection $slots): array
+    {
+        $slotIndexesByCourt = [];
+        $slotPositionsByIndex = [];
+
+        foreach ($slots as $slotIndex => $slot) {
+            $courtId = $slot['court_id'];
+            $slotPositionsByIndex[$slotIndex] = count($slotIndexesByCourt[$courtId] ?? []);
+            $slotIndexesByCourt[$courtId][] = $slotIndex;
+        }
+
+        return [$slotIndexesByCourt, $slotPositionsByIndex];
+    }
+
+    /**
+     * @param  array<string, list<int>>  $slotIndexesByCourt
+     * @param  array<int, true>  $usedSlotIndexes
+     * @return list<int>
+     */
+    private function candidateSlotIndexes(
+        array $slotIndexesByCourt,
+        array $usedSlotIndexes,
+        bool $preferContiguousOnly,
+    ): array {
+        $candidateSlotIndexes = [];
+
+        foreach ($slotIndexesByCourt as $courtSlotIndexes) {
+            $courtHasMatches = collect($courtSlotIndexes)
+                ->contains(fn (int $slotIndex): bool => isset($usedSlotIndexes[$slotIndex]));
+
+            foreach ($courtSlotIndexes as $slotIndex) {
+                if (isset($usedSlotIndexes[$slotIndex])) {
+                    continue;
+                }
+
+                $candidateSlotIndexes[] = $slotIndex;
+
+                if ($preferContiguousOnly && $courtHasMatches) {
+                    break;
+                }
+            }
+        }
+
+        sort($candidateSlotIndexes);
+
+        return array_values(array_unique($candidateSlotIndexes));
+    }
+
+    /**
+     * @param  Collection<int, array{court_id: string, court_priority: int, rundown_id: string, start: CarbonImmutable, end: CarbonImmutable}>  $slots
+     * @param  list<int>  $candidateSlotIndexes
+     */
+    private function earliestCandidateStart(
+        Collection $slots,
+        array $candidateSlotIndexes,
+        ?CarbonImmutable $notBefore,
+    ): ?CarbonImmutable {
+        foreach ($candidateSlotIndexes as $slotIndex) {
+            $slot = $slots->get($slotIndex);
+
+            if (is_array($slot) && (! $notBefore || $slot['start']->greaterThanOrEqualTo($notBefore))) {
+                return $slot['start'];
             }
         }
 
@@ -443,7 +555,6 @@ class TournamentScheduleGenerator
         Collection $block,
         array $athleteAvailableAt,
         int $rest = 0,
-        bool $allowFallback = false,
     ): ?Collection {
         $remainingMatches = $categoryMatches->values();
         $assignments = collect();
@@ -479,16 +590,10 @@ class TournamentScheduleGenerator
                 return [$maxRestTimestamp, $candidate->match_sequence];
             })->values();
 
-            // 1. Prefer candidate whose athletes have ALL satisfied rest: slot start >= localAthleteAvailableAt
             $candidate = $sortedEligibles->first(fn (TournamentMatch $candidate): bool => $this->athleteIds($candidate)->every(
                 fn (string $athleteId): bool => ! isset($localAthleteAvailableAt[$athleteId])
                     || $item['slot']['start']->greaterThanOrEqualTo($localAthleteAvailableAt[$athleteId]),
             ));
-
-            // 2. Fallback if strict rest cannot be satisfied and fallback is allowed: pick candidate whose athletes have had the longest rest (earliest availableAt)
-            if (! $candidate && $allowFallback) {
-                $candidate = $sortedEligibles->first();
-            }
 
             if (! $candidate) {
                 return null;
@@ -515,10 +620,72 @@ class TournamentScheduleGenerator
         return $remainingMatches->isEmpty() ? $assignments : null;
     }
 
+    /**
+     * Bulk update matches using batched CASE statements to prevent N+1 write queries.
+     *
+     * @param  array<string, array{event_court_id: string, rundown_id: string, scheduled_start_at: string, scheduled_end_at: string}>  $updates
+     */
+    private function bulkUpdateScheduleMatches(array $updates): void
+    {
+        if (empty($updates)) {
+            return;
+        }
+
+        $now = now()->toDateTimeString();
+        $isPgsql = DB::connection()->getDriverName() === 'pgsql';
+        $uuidCast = $isPgsql ? '::uuid' : '';
+        $timestampCast = $isPgsql ? '::timestamp' : '';
+
+        foreach (array_chunk($updates, 500, true) as $chunk) {
+            $ids = array_keys($chunk);
+            $casesCourt = [];
+            $paramsCourt = [];
+            $casesRundown = [];
+            $paramsRundown = [];
+            $casesStart = [];
+            $paramsStart = [];
+            $casesEnd = [];
+            $paramsEnd = [];
+
+            foreach ($chunk as $id => $data) {
+                $casesCourt[] = 'WHEN id = ? THEN ?';
+                $paramsCourt[] = $id;
+                $paramsCourt[] = $data['event_court_id'];
+
+                $casesRundown[] = 'WHEN id = ? THEN ?';
+                $paramsRundown[] = $id;
+                $paramsRundown[] = $data['rundown_id'];
+
+                $casesStart[] = 'WHEN id = ? THEN ?';
+                $paramsStart[] = $id;
+                $paramsStart[] = $data['scheduled_start_at'];
+
+                $casesEnd[] = 'WHEN id = ? THEN ?';
+                $paramsEnd[] = $id;
+                $paramsEnd[] = $data['scheduled_end_at'];
+            }
+
+            $inPlaceholders = implode(',', array_fill(0, count($ids), '?'));
+            $params = array_merge($paramsCourt, $paramsRundown, $paramsStart, $paramsEnd, [$now], $ids);
+
+            $sql = 'UPDATE tournament_matches SET '
+                .'event_court_id = (CASE '.implode(' ', $casesCourt)." END){$uuidCast}, "
+                .'rundown_id = (CASE '.implode(' ', $casesRundown)." END){$uuidCast}, "
+                .'scheduled_start_at = (CASE '.implode(' ', $casesStart)." END){$timestampCast}, "
+                .'scheduled_end_at = (CASE '.implode(' ', $casesEnd)." END){$timestampCast}, "
+                .'updated_at = ? '
+                ."WHERE id IN ({$inPlaceholders})";
+
+            DB::update($sql, $params);
+        }
+    }
+
     /** @param Collection<int, TournamentMatch> $matches */
     private function resequenceEmbuMatches(Collection $matches): void
     {
-        $matches->groupBy('event_match_category_id')->each(function (Collection $categoryMatches): void {
+        $temporarySequenceUpdates = [];
+        $sequenceUpdates = [];
+        $matches->groupBy('event_match_category_id')->each(function (Collection $categoryMatches) use (&$temporarySequenceUpdates, &$sequenceUpdates): void {
             $orderedMatches = $categoryMatches->sortBy(fn (TournamentMatch $match): array => [
                 $match->scheduled_start_at ? 0 : 1,
                 $match->scheduled_start_at?->timestamp ?? PHP_INT_MAX,
@@ -527,13 +694,57 @@ class TournamentScheduleGenerator
             ])->values();
             $temporaryOffset = ((int) $categoryMatches->max('match_sequence')) + $categoryMatches->count() + 1;
 
-            $categoryMatches->toQuery()->increment('match_sequence', $temporaryOffset);
-            $orderedMatches->each(function (TournamentMatch $match, int $index): void {
-                TournamentMatch::query()
-                    ->whereKey($match->id)
-                    ->update(['match_sequence' => $index + 1]);
+            $orderedMatches->each(function (TournamentMatch $match, int $index) use (&$sequenceUpdates): void {
+                $newSequence = $index + 1;
+                $match->match_sequence = $newSequence;
+                $sequenceUpdates[$match->id] = $newSequence;
+            });
+
+            $categoryMatches->values()->each(function (TournamentMatch $match, int $index) use (&$temporarySequenceUpdates, $temporaryOffset): void {
+                $temporarySequenceUpdates[$match->id] = $temporaryOffset + $index;
             });
         });
+
+        if (empty($sequenceUpdates)) {
+            return;
+        }
+
+        $this->bulkUpdateMatchSequences($temporarySequenceUpdates);
+        $this->bulkUpdateMatchSequences($sequenceUpdates);
+    }
+
+    /** @param array<string, int> $sequenceUpdates */
+    private function bulkUpdateMatchSequences(array $sequenceUpdates): void
+    {
+        if (empty($sequenceUpdates)) {
+            return;
+        }
+
+        $now = now()->toDateTimeString();
+        $isPgsql = DB::connection()->getDriverName() === 'pgsql';
+        $intCast = $isPgsql ? '::integer' : '';
+
+        foreach (array_chunk($sequenceUpdates, 500, true) as $chunk) {
+            $ids = array_keys($chunk);
+            $casesSequence = [];
+            $params = [];
+
+            foreach ($chunk as $id => $seq) {
+                $casesSequence[] = 'WHEN id = ? THEN ?';
+                $params[] = $id;
+                $params[] = $seq;
+            }
+
+            $inPlaceholders = implode(',', array_fill(0, count($ids), '?'));
+            $params = array_merge($params, [$now], $ids);
+
+            $sql = 'UPDATE tournament_matches SET '
+                .'match_sequence = (CASE '.implode(' ', $casesSequence)." END){$intCast}, "
+                .'updated_at = ? '
+                ."WHERE id IN ({$inPlaceholders})";
+
+            DB::update($sql, $params);
+        }
     }
 
     /** @return Collection<int, string> */

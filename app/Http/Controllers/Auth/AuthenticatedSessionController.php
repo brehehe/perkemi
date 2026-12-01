@@ -9,6 +9,7 @@ use App\Services\AuthenticatedLandingService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -24,9 +25,11 @@ class AuthenticatedSessionController extends Controller
         $eventSlug = $request->query('event');
 
         if (is_string($eventId) && $eventId !== '') {
-            $targetEvent = Event::query()->find($eventId);
+            if (Str::isUuid($eventId)) {
+                $targetEvent = Event::query()->find($eventId, ['id', 'name', 'city', 'status']);
+            }
         } elseif (is_string($eventSlug) && $eventSlug !== '') {
-            $targetEvent = Event::query()->where('slug', $eventSlug)->first();
+            $targetEvent = Event::query()->where('slug', $eventSlug)->first(['id', 'name', 'city', 'status']);
         }
 
         return Inertia::render('Auth/Login', [

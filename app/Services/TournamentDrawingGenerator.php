@@ -9,34 +9,135 @@ use App\Models\Event;
 use App\Models\EventMatchCategory;
 use App\Models\TournamentDrawing;
 use App\Models\TournamentMatch;
+use App\Services\Tournament\FestivalDrawingService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class TournamentDrawingGenerator
 {
-    public function __construct(private TournamentScheduleGenerator $scheduleGenerator) {}
+    public function __construct(
+        private TournamentScheduleGenerator $scheduleGenerator,
+        private ?FestivalDrawingService $festivalDrawingService = null,
+    ) {
+        $this->festivalDrawingService ??= new FestivalDrawingService;
+    }
 
     /** @return Collection<int, array<string, mixed>> */
-    public function precheck(Event $event): Collection
+    public function precheck(Event $event, bool $includeParticipants = true, ?string $onlyCategoryId = null): Collection
     {
         $eligibleContingentIds = $this->eligibleContingentIds($event);
 
-        return $event->matchCategories()
-            ->where('is_active', true)
-            ->with('mergedSources:id,merged_into_id')
-            ->get()
-            ->map(function (EventMatchCategory $category) use ($event, $eligibleContingentIds): array {
-                $participants = $this->participantsFor($event, $category, $eligibleContingentIds);
-                $participantCount = $participants->count();
-                $contingentCount = $participants->pluck('contingent_id')->filter()->unique()->count();
-                $minimumEntries = max(1, (int) $event->minimum_entries_per_category);
-                $minimumContingents = max(1, (int) $event->minimum_contingents_per_category);
-                $reasons = collect();
+        if (! $includeParticipants) {
+            $categoriesQuery = $event->matchCategories()
+                ->where('is_active', true)
+                ->whereNull('merged_into_id')
+                ->with(['mergedSources:id,merged_into_id', 'ageCategory:id,name'])
+                ->orderBy('order');
 
+            if ($onlyCategoryId) {
+                $categoriesQuery->where('id', $onlyCategoryId);
+            }
+
+            $categories = $categoriesQuery->get();
+
+            $categoryTargetMap = [];
+            foreach ($categories as $cat) {
+                $categoryTargetMap[$cat->id] = $cat->id;
+                foreach ($cat->mergedSources as $src) {
+                    $categoryTargetMap[$src->id] = $cat->id;
+                }
+            }
+
+            $eligibleContingentIdsArray = $eligibleContingentIds->all();
+            $categorySourceIds = array_keys($categoryTargetMap);
+
+            $embuRows = DB::table('athlete_match_category_entries as e')
+                ->join('athletes as a', 'a.id', '=', 'e.athlete_id')
+                ->join('contingents as ct', 'ct.id', '=', 'a.contingent_id')
+                ->join('event_match_categories as c', 'c.id', '=', 'e.event_match_category_id')
+                ->where('e.event_id', $event->id)
+                ->where('ct.event_id', $event->id)
+                ->where('c.event_id', $event->id)
+                ->where('c.type', 'embu')
+                ->whereNull('a.deleted_at')
+                ->whereNull('ct.deleted_at')
+                ->whereNull('c.deleted_at')
+                ->whereIn('e.event_match_category_id', $categorySourceIds)
+                ->whereIn('a.contingent_id', $eligibleContingentIdsArray)
+                ->where(function ($q) {
+                    $q->whereNull('e.weigh_in_status')
+                        ->orWhereNotIn('e.weigh_in_status', ['overweight', 'underweight', 'failed', 'disqualified']);
+                })
+                ->selectRaw('e.event_match_category_id, e.team_number, a.contingent_id')
+                ->groupBy('e.event_match_category_id', 'e.team_number', 'a.contingent_id')
+                ->get();
+
+            $randoriRows = DB::table('athlete_match_category_entries as e')
+                ->join('athletes as a', 'a.id', '=', 'e.athlete_id')
+                ->join('contingents as ct', 'ct.id', '=', 'a.contingent_id')
+                ->join('event_match_categories as c', 'c.id', '=', 'e.event_match_category_id')
+                ->where('e.event_id', $event->id)
+                ->where('ct.event_id', $event->id)
+                ->where('c.event_id', $event->id)
+                ->where('c.type', 'randori')
+                ->whereNull('a.deleted_at')
+                ->whereNull('ct.deleted_at')
+                ->whereNull('c.deleted_at')
+                ->whereIn('e.event_match_category_id', $categorySourceIds)
+                ->whereIn('a.contingent_id', $eligibleContingentIdsArray)
+                ->where(function ($q) {
+                    $q->whereNull('e.weigh_in_status')
+                        ->orWhereNotIn('e.weigh_in_status', ['overweight', 'underweight', 'failed', 'disqualified']);
+                })
+                ->selectRaw('e.event_match_category_id, e.athlete_id, a.contingent_id')
+                ->groupBy('e.event_match_category_id', 'e.athlete_id', 'a.contingent_id')
+                ->get();
+
+            $embuTeams = [];
+            $embuContingents = [];
+            foreach ($embuRows as $row) {
+                $targetId = $categoryTargetMap[$row->event_match_category_id] ?? null;
+                if ($targetId) {
+                    $embuTeams[$targetId][] = $row->contingent_id.':'.$row->team_number;
+                    $embuContingents[$targetId][$row->contingent_id] = true;
+                }
+            }
+
+            $randoriAthletes = [];
+            $randoriContingents = [];
+            foreach ($randoriRows as $row) {
+                $targetId = $categoryTargetMap[$row->event_match_category_id] ?? null;
+                if ($targetId) {
+                    $randoriAthletes[$targetId][$row->athlete_id] = true;
+                    $randoriContingents[$targetId][$row->contingent_id] = true;
+                }
+            }
+
+            $minimumEntries = max(1, (int) $event->minimum_entries_per_category);
+            $minimumContingents = max(1, (int) $event->minimum_contingents_per_category);
+
+            return $categories->map(function (EventMatchCategory $category) use (
+                $event,
+                $embuTeams,
+                $embuContingents,
+                $randoriAthletes,
+                $randoriContingents,
+                $minimumEntries,
+                $minimumContingents
+            ): array {
+                $category->setRelation('event', $event);
+                if ($category->type === 'embu') {
+                    $participantCount = count(array_unique($embuTeams[$category->id] ?? []));
+                    $contingentCount = count($embuContingents[$category->id] ?? []);
+                } else {
+                    $participantCount = count($randoriAthletes[$category->id] ?? []);
+                    $contingentCount = count($randoriContingents[$category->id] ?? []);
+                }
+
+                $reasons = collect();
                 if ($participantCount < $minimumEntries) {
                     $reasons->push("Minimal {$minimumEntries} ".($category->type === 'embu' ? 'tim' : 'atlet')."; tersedia {$participantCount}.");
                 }
-
                 if ($contingentCount < $minimumContingents) {
                     $reasons->push("Minimal {$minimumContingents} kontingen; tersedia {$contingentCount}.");
                 }
@@ -60,10 +161,98 @@ class TournamentDrawingGenerator
                     'format' => $this->formatFor($category, $participantCount),
                     'available_formats' => $availableFormats,
                     'is_round_robin_eligible' => $isRoundRobinEligible,
-                    'participants' => $participants->values(),
+                    'age_category_id' => $category->age_category_id,
+                    'age_category_name' => $category->ageCategory?->name,
+                    'participants' => collect(),
                 ];
+            })->values();
+        }
+
+        $categoriesQuery = $event->matchCategories()
+            ->where('is_active', true)
+            ->whereNull('merged_into_id')
+            ->with(['mergedSources:id,merged_into_id', 'ageCategory:id,name'])
+            ->orderBy('order');
+
+        if ($onlyCategoryId) {
+            $categoriesQuery->where('id', $onlyCategoryId);
+        }
+
+        $categories = $categoriesQuery->get();
+
+        $categoryTargetMap = [];
+        foreach ($categories as $cat) {
+            $categoryTargetMap[$cat->id] = $cat->id;
+            foreach ($cat->mergedSources as $src) {
+                $categoryTargetMap[$src->id] = $cat->id;
+            }
+        }
+
+        $eligibleContingentIdsArray = $eligibleContingentIds->all();
+
+        $allEntries = AthleteMatchCategoryEntry::query()
+            ->where('event_id', $event->id)
+            ->where(function ($query) {
+                $query->whereNull('weigh_in_status')
+                    ->orWhereNotIn('weigh_in_status', ['overweight', 'underweight', 'failed', 'disqualified']);
             })
-            ->values();
+            ->with([
+                'athlete:id,contingent_id,name',
+                'athlete.contingent:id,name,city',
+            ])
+            ->get()
+            ->filter(fn (AthleteMatchCategoryEntry $e) => in_array($e->athlete?->contingent_id, $eligibleContingentIdsArray));
+
+        $groupedEntries = $allEntries->groupBy(fn (AthleteMatchCategoryEntry $e) => $categoryTargetMap[$e->event_match_category_id] ?? null);
+
+        $minimumEntries = max(1, (int) $event->minimum_entries_per_category);
+        $minimumContingents = max(1, (int) $event->minimum_contingents_per_category);
+
+        return $categories->map(function (EventMatchCategory $category) use (
+            $event,
+            $groupedEntries,
+            $minimumEntries,
+            $minimumContingents
+        ): array {
+            $category->setRelation('event', $event);
+            $entries = $groupedEntries->get($category->id, collect());
+            $participants = $this->participantsFromEntries($category, $entries);
+            $participantCount = $participants->count();
+            $contingentCount = $participants->pluck('contingent_id')->filter()->unique()->count();
+            $reasons = collect();
+
+            if ($participantCount < $minimumEntries) {
+                $reasons->push("Minimal {$minimumEntries} ".($category->type === 'embu' ? 'tim' : 'atlet')."; tersedia {$participantCount}.");
+            }
+
+            if ($contingentCount < $minimumContingents) {
+                $reasons->push("Minimal {$minimumContingents} kontingen; tersedia {$contingentCount}.");
+            }
+
+            $availableFormats = $this->availableFormatsFor($category, $participantCount);
+            $isRoundRobinEligible = $category->type === 'randori' && $participantCount >= 2 && $participantCount <= 5;
+
+            return [
+                'id' => $category->id,
+                'name' => $category->name,
+                'type' => $category->type,
+                'capacity' => (int) $category->capacity,
+                'participant_label' => $category->type === 'embu' ? 'Tim' : 'Atlet',
+                'participant_count' => $participantCount,
+                'contingent_count' => $contingentCount,
+                'minimum_entries' => $minimumEntries,
+                'minimum_contingents' => $minimumContingents,
+                'is_eligible' => $reasons->isEmpty(),
+                'reason' => $reasons->join(' '),
+                'preferred_bracket_type' => $category->preferred_bracket_type,
+                'format' => $this->formatFor($category, $participantCount),
+                'available_formats' => $availableFormats,
+                'is_round_robin_eligible' => $isRoundRobinEligible,
+                'age_category_id' => $category->age_category_id,
+                'age_category_name' => $category->ageCategory?->name,
+                'participants' => $participants->values(),
+            ];
+        })->values();
     }
 
     /**
@@ -73,31 +262,53 @@ class TournamentDrawingGenerator
      */
     public function generate(Event $event, ?EventMatchCategory $onlyCategory = null): array
     {
-        $prechecks = $this->precheck($event)
-            ->when($onlyCategory, fn (Collection $items) => $items->where('id', $onlyCategory->id));
+        $prechecks = $this->precheck($event, includeParticipants: true, onlyCategoryId: $onlyCategory?->id);
 
-        return DB::transaction(function () use ($event, $prechecks): array {
+        return DB::transaction(function () use ($event, $prechecks, $onlyCategory): array {
             $generated = 0;
             $skipped = 0;
 
+            if ($onlyCategory === null) {
+                $event->tournamentMatches()->delete();
+            }
+
+            $categoryMap = $event->matchCategories()
+                ->whereIn('id', $prechecks->pluck('id'))
+                ->get()
+                ->keyBy('id');
+
+            $existingDrawings = TournamentDrawing::query()
+                ->where('event_id', $event->id)
+                ->whereIn('event_match_category_id', $prechecks->pluck('id'))
+                ->get()
+                ->keyBy('event_match_category_id');
+
             foreach ($prechecks as $check) {
-                $drawing = TournamentDrawing::query()->updateOrCreate(
-                    [
+                $drawingData = [
+                    'status' => $check['is_eligible'] ? 'generated' : 'skipped',
+                    'bracket_type' => $check['format'],
+                    'participant_count' => $check['participant_count'],
+                    'contingent_count' => $check['contingent_count'],
+                    'skip_reason' => $check['is_eligible'] ? null : $check['reason'],
+                    'generated_at' => now(),
+                    'published_at' => null,
+                ];
+
+                $drawing = $existingDrawings->get($check['id']);
+                if ($drawing) {
+                    $drawing->update($drawingData);
+                } else {
+                    $drawing = TournamentDrawing::query()->create([
                         'event_id' => $event->id,
                         'event_match_category_id' => $check['id'],
-                    ],
-                    [
-                        'status' => $check['is_eligible'] ? 'generated' : 'skipped',
-                        'bracket_type' => $check['format'],
-                        'participant_count' => $check['participant_count'],
-                        'contingent_count' => $check['contingent_count'],
-                        'skip_reason' => $check['is_eligible'] ? null : $check['reason'],
-                        'generated_at' => now(),
-                        'published_at' => null,
-                    ],
-                );
+                        ...$drawingData,
+                    ]);
+                    $existingDrawings->put($check['id'], $drawing);
+                }
 
-                $drawing->matches()->delete();
+                if ($onlyCategory !== null) {
+                    $drawing->matches()->delete();
+                }
 
                 if (! $check['is_eligible']) {
                     $skipped++;
@@ -105,10 +316,19 @@ class TournamentDrawingGenerator
                     continue;
                 }
 
-                $category = $event->matchCategories()->findOrFail($check['id']);
+                $category = $categoryMap->get($check['id']) ?? $event->matchCategories()->findOrFail($check['id']);
                 $participants = collect($check['participants']);
 
-                if ($category->type === 'embu') {
+                if ($event->isFestivalMode()) {
+                    $matchSequence = 1;
+                    $this->festivalDrawingService->generateFestivalNodes(
+                        $event,
+                        $category,
+                        $drawing,
+                        $participants,
+                        $matchSequence
+                    );
+                } elseif ($category->type === 'embu') {
                     $this->createEmbuNodes($event, $category, $drawing, $participants);
                 } else {
                     $this->createRandoriNodes($event, $category, $drawing, $participants);
@@ -146,6 +366,12 @@ class TournamentDrawingGenerator
             ->with('athlete.contingent:id,name,city')
             ->get();
 
+        return $this->participantsFromEntries($category, $entries);
+    }
+
+    /** @return Collection<int, array<string, mixed>> */
+    public function participantsFromEntries(EventMatchCategory $category, Collection $entries): Collection
+    {
         if ($category->type !== 'embu') {
             return $this->interleaveByContingent($entries->map(function (AthleteMatchCategoryEntry $entry): array {
                 return [
@@ -227,6 +453,10 @@ class TournamentDrawingGenerator
      */
     public function availableFormatsFor(EventMatchCategory $category, int $participantCount): array
     {
+        if ($category->event?->isFestivalMode()) {
+            return ['festival_pools' => 'Festival Pool-Based (Maksimal 4 Unit)'];
+        }
+
         if ($category->type === 'embu') {
             return match (true) {
                 $participantCount <= 9 => ['embu_direct_final' => 'Embu 1 Pool + Babak Final'],
@@ -253,6 +483,10 @@ class TournamentDrawingGenerator
 
     private function formatFor(EventMatchCategory $category, int $participantCount): string
     {
+        if ($category->event?->isFestivalMode()) {
+            return 'festival_pools';
+        }
+
         $available = array_keys($this->availableFormatsFor($category, $participantCount));
 
         if ($category->preferred_bracket_type && in_array($category->preferred_bracket_type, $available, true)) {
@@ -434,7 +668,12 @@ class TournamentDrawingGenerator
                     ],
                 ]);
 
-                $sourceMatches->each(fn (TournamentMatch $source) => $source->update(['next_match_id' => $node->id]));
+                TournamentMatch::query()
+                    ->whereIn('id', $sourceMatches->pluck('id'))
+                    ->update(['next_match_id' => $node->id]);
+                $sourceMatches->each(function (TournamentMatch $source) use ($node): void {
+                    $source->next_match_id = $node->id;
+                });
                 $nextRound->push($node);
             }
 
@@ -800,7 +1039,12 @@ class TournamentDrawingGenerator
                 'athlete_ids' => $athleteIds,
             ],
         ]);
-        $upperMatches->each(fn (TournamentMatch $match) => $match->update(['next_match_id' => $upperFinal->id]));
+        TournamentMatch::query()
+            ->whereIn('id', $upperMatches->pluck('id'))
+            ->update(['next_match_id' => $upperFinal->id]);
+        $upperMatches->each(function (TournamentMatch $match) use ($upperFinal): void {
+            $match->next_match_id = $upperFinal->id;
+        });
 
         $lowerFinal = $this->createNode($event, $category, $drawing, [
             'phase' => 'preliminary',

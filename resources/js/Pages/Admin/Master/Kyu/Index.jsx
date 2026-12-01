@@ -1,3 +1,4 @@
+import MasterListSearch, { useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -6,7 +7,7 @@ import MasterDataTransfer from '@/Components/Admin/MasterDataTransfer';
 import { Button, Checkbox, EmptyState, Input, Modal, Pagination, Textarea } from '@/Components/UI';
 
 export default function KyuIndex({ kyus = { data: [], total: 0 }, filters = { search: '' }, auth = {} }) {
-    const [search, setSearch] = useState(filters.search || '');
+    const list = useMasterList({ url: '/admin/master/kyu', only: ['kyus'], appliedSearch: filters.search });
     const [editingKyu, setEditingKyu] = useState(null);
     const [deletingKyu, setDeletingKyu] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -44,11 +45,6 @@ export default function KyuIndex({ kyus = { data: [], total: 0 }, filters = { se
         editingKyu
             ? form.put(`/admin/master/kyu/${editingKyu.id}`, options)
             : form.post('/admin/master/kyu', options);
-    };
-
-    const applySearch = (event) => {
-        event.preventDefault();
-        router.get('/admin/master/kyu', { search }, { preserveState: true, replace: true });
     };
 
     return (
@@ -91,20 +87,12 @@ export default function KyuIndex({ kyus = { data: [], total: 0 }, filters = { se
                 {/* ════ TABLE CONTAINER & SEARCH BAR ════ */}
                 <div className="overflow-hidden rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <form onSubmit={applySearch} className="w-full sm:max-w-sm">
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder="Cari tingkatan Kyu atau Dan..."
-                                iconLeft={<i className="fa-solid fa-magnifying-glass" />}
-                                clearable
-                                onClear={() => {
-                                    setSearch('');
-                                    router.get('/admin/master/kyu', { search: '' }, { preserveState: true, replace: true });
-                                }}
-                                size="sm"
-                            />
-                        </form>
+                        <MasterListSearch
+                            list={list}
+                            label="Cari tingkatan Kyu atau Dan"
+                            placeholder="Cari tingkatan Kyu atau Dan..."
+                            applySearch={(search) => list.visit({ search })}
+                        />
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <strong className="text-slate-900 dark:text-white">{kyus.total || 0}</strong> tingkatan terdaftar
                         </span>
@@ -112,7 +100,7 @@ export default function KyuIndex({ kyus = { data: [], total: 0 }, filters = { se
 
                     {kyus.data?.length ? (
                         <>
-                            <TableContainer ariaLabel="Tabel data tingkat kyu dan dan">
+                            <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel data tingkat kyu dan dan">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
                                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-[#ede9e1] dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-bold tracking-wider">
@@ -185,15 +173,16 @@ export default function KyuIndex({ kyus = { data: [], total: 0 }, filters = { se
                             <Pagination
                                 pagination={kyus}
                                 label="tingkatan"
-                                onPageChange={(page) => router.get('/admin/master/kyu', { search, page }, { preserveState: true })}
+                                disabled={list.pendingQuery !== null}
+                                onPageChange={(page) => list.visit({ ...filters, page }, { replace: false })}
                             />
                         </>
                     ) : (
                         <div className="p-8">
                             <EmptyState
-                                title="Belum ada Master Kyu"
-                                description="Tambahkan tingkatan Kyu atau Dan agar dapat dipilih pada formulir atlet dan nomor pertandingan."
-                                action={<Button onClick={openCreate}>Tambah Kyu</Button>}
+                                title={filters.search ? 'Tidak ada hasil pencarian' : 'Belum ada Master Kyu'}
+                                description={filters.search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan tingkatan Kyu atau Dan agar dapat dipilih pada formulir atlet dan nomor pertandingan.'}
+                                action={filters.search ? <Button onClick={() => { list.setSearch(''); list.visit({ search: '' }); }}>Hapus pencarian</Button> : <Button onClick={openCreate}>Tambah Kyu</Button>}
                             />
                         </div>
                     )}

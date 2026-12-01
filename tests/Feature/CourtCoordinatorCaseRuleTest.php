@@ -10,14 +10,17 @@ use App\Models\EventMatchCategory;
 use App\Models\FieldCoordinator;
 use App\Models\Referee;
 use App\Models\RefereeAttendance;
+use App\Models\RefereeCheckInCode;
 use App\Models\RefereeCourtAssignmentHistory;
 use App\Models\RefereeCourtAttendance;
 use App\Models\TournamentDrawing;
 use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use App\Models\User;
+use App\Services\Referee\RefereeCheckInCodeService;
 use Database\Seeders\RoleAndPermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
@@ -409,7 +412,7 @@ test('court coordinator is scoped to assigned court while admin can view all cou
     );
 });
 
-test('court coordinator index renders matches with participants correctly without relation error', function () {
+test('court coordinator loads summaries first and paginates matches on demand', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
 
@@ -446,7 +449,7 @@ test('court coordinator index renders matches with participants correctly withou
         'participant_count' => 2,
     ]);
 
-    TournamentMatch::query()->create([
+    $openingMatch = TournamentMatch::query()->create([
         'event_id' => $event->id,
         'tournament_drawing_id' => $drawing->id,
         'event_match_category_id' => $category->id,
@@ -454,11 +457,24 @@ test('court coordinator index renders matches with participants correctly withou
         'match_sequence' => 1,
         'round_label' => 'Babak Penyisihan',
         'phase' => 'elimination',
-        'status' => 'ready',
+        'status' => 'completed',
         'red_label' => 'Atlet Dummy 07-001',
         'blue_label' => 'Atlet Dummy 07-002',
         'scheduled_start_at' => now(),
     ]);
+
+    foreach (range(2, 29) as $sequence) {
+        $match = $openingMatch->replicate()->fill([
+            'match_sequence' => $sequence,
+            'status' => 'ready',
+            'scheduled_start_at' => $sequence === 2 ? null : now()->copy()->addMinutes($sequence),
+            'is_bye' => $sequence === 28,
+        ]);
+        $match->save();
+        if ($sequence === 29) {
+            $match->delete();
+        }
+    }
 
     $response = $this->actingAs($admin)->get(route('admin.koordinator-court.index', [
         'event_id' => $event->id,
@@ -469,9 +485,73 @@ test('court coordinator index renders matches with participants correctly withou
     $response->assertInertia(fn ($page) => $page
         ->component('Admin/Arbitration/CourtCoordinator')
         ->has('categories', 1)
-        ->where('categories.0.matches.0.aka_name', 'Atlet Dummy 07-001')
-        ->where('categories.0.matches.0.shiro_name', 'Atlet Dummy 07-002')
-    );
+        ->where('categories.0.total_matches', 27)
+        ->where('categories.0.completed_matches', 1)
+        ->missing('categories.0.matches')
+        ->missing('panel.0.check_in_code'));
+    $this->assertDatabaseCount('referee_check_in_codes', 0);
+
+    $connection = DB::connection();
+    $connection->enableQueryLog();
+
+    $this->get(route('admin.koordinator-court.index', ['event_id' => $event->id]), [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $response->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Arbitration/CourtCoordinator',
+        'X-Inertia-Partial-Data' => 'selectedCourtId',
+    ])->assertOk()
+        ->assertJsonPath('props.selectedCourtId', $court1->id)
+        ->assertJsonMissingPath('props.categories');
+
+    $queries = collect($connection->getQueryLog())->pluck('query')->implode(' ');
+    $connection->disableQueryLog();
+    expect($queries)->not->toContain('tournament_matches')
+        ->not->toContain('referee_court_attendances')
+        ->not->toContain('referee_check_in_codes');
+
+    $parameters = ['event_id' => $event->id, 'eventCourt' => $court1->id, 'matchCategory' => $category->id];
+    $this->getJson(route('admin.koordinator-court.courts.categories.matches', $parameters))
+        ->assertOk()
+        ->assertJsonCount(25, 'data')
+        ->assertJsonPath('has_more', true)
+        ->assertJsonPath('data.0.aka_name', 'Atlet Dummy 07-001')
+        ->assertJsonPath('data.0.shiro_name', 'Atlet Dummy 07-002');
+    $this->getJson(route('admin.panitera.courts.categories.matches', $parameters + ['page' => 2]))
+        ->assertOk()
+        ->assertJsonCount(2, 'data')
+        ->assertJsonPath('current_page', 2)
+        ->assertJsonPath('has_more', false)
+        ->assertJsonPath('data.0.sequence', 27)
+        ->assertJsonPath('data.1.sequence', 2);
+    $this->assertDatabaseCount('referee_check_in_codes', 0);
+});
+
+test('court check-in codes are issued on demand and reused on both routes', function () {
+    $admin = User::factory()->create()->assignRole('Super Admin');
+    $event = Event::create([
+        'name' => 'QR Court Test',
+        'slug' => 'qr-court-test',
+        'venue' => 'GOR',
+        'city' => 'Ngawi',
+        'start_date' => '2026-11-07',
+        'end_date' => '2026-11-09',
+        'is_active' => true,
+    ]);
+    $court = $event->courts()->create(['name' => 'Court 1', 'is_active' => true]);
+    $parameters = ['eventCourt' => $court->id, 'event_id' => $event->id];
+
+    $first = $this->actingAs($admin)
+        ->postJson(route('admin.panitera.courts.check-in-codes', $parameters))
+        ->assertOk()
+        ->assertJsonCount(5, 'codes');
+    $this->travel(1)->minute();
+    $this->postJson(route('admin.koordinator-court.courts.check-in-codes', $parameters))
+        ->assertOk()
+        ->assertExactJson($first->json());
+
+    $this->assertDatabaseCount('referee_check_in_codes', 5);
+    expect(RefereeCheckInCode::where('event_court_id', $court->id)->distinct()->count('role'))->toBe(5);
+    expect(app(RefereeCheckInCodeService::class)->resolve($first->json('codes.chief.code'))?->role)->toBe('chief');
 });
 
 test('referees can be swapped between active panel and reserve with attendance reset while retaining past match scores', function () {
@@ -618,7 +698,7 @@ test('referees can be swapped between active panel and reserve with attendance r
     )->toBeTrue();
 });
 
-test('referee swap is rejected if non-IV DAN referee is placed as chief while qualified referees exist according to SOP Wasit 3.3', function () {
+test('referee swap allows non-IV DAN referee to be placed as chief freely', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
 
@@ -682,16 +762,14 @@ test('referee swap is rejected if non-IV DAN referee is placed as chief while qu
         ]
     );
 
-    $response->assertSessionHasErrors('swap');
-    $errors = session('errors')->get('swap');
-    expect($errors[0])->toContain('belum memenuhi kualifikasi Wasit Utama (minimal IV DAN atau Wasit Nasional)');
+    $response->assertSessionHasNoErrors();
 
-    // Verify roles did NOT change
-    expect(EventCourtAssignment::query()->where('staff_id', $chiefRef->id)->value('role'))->toBe('chief');
-    expect(EventCourtAssignment::query()->where('staff_id', $assistantRef->id)->value('role'))->toBe('assistant_1');
+    // Verify roles swapped freely
+    expect(EventCourtAssignment::query()->where('staff_id', $chiefRef->id)->value('role'))->toBe('assistant_1');
+    expect(EventCourtAssignment::query()->where('staff_id', $assistantRef->id)->value('role'))->toBe('chief');
 });
 
-test('referee swap is rejected if more than 2 referees from same city would serve concurrently on tatami according to SOP Wasit 3.3', function () {
+test('referee swap allows more than 2 referees from same city on tatami freely', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
 
@@ -776,14 +854,11 @@ test('referee swap is rejected if more than 2 referees from same city would serv
         ]
     );
 
-    $response->assertSessionHasErrors('swap');
-    $errors = session('errors')->get('swap');
-    expect($errors[0])->toContain('maksimal hanya boleh 2 wasit dari daerah yang sama');
-    expect($errors[0])->toContain('KOTA SURABAYA: 3 orang');
+    $response->assertSessionHasNoErrors();
 
-    // Verify assignments did NOT change
-    expect(EventCourtAssignment::query()->where('staff_id', $reserveSby->id)->value('role'))->toBe('reserve');
-    expect(EventCourtAssignment::query()->where('staff_id', $w3->id)->value('role'))->toBe('regional_2');
+    // Verify assignments swapped freely
+    expect(EventCourtAssignment::query()->where('staff_id', $reserveSby->id)->value('role'))->toBe('regional_2');
+    expect(EventCourtAssignment::query()->where('staff_id', $w3->id)->value('role'))->toBe('reserve');
 });
 
 test('referee swap is rejected if referee is inactive according to SOP Wasit 3.1', function () {
@@ -1121,7 +1196,20 @@ test('panitera can access court coordinator at admin/panitera scoped to assigned
         'role' => 'scorer',
     ]);
 
-    $response = $this->actingAs($user)->get(route('admin.panitera.index', ['event_id' => $event->id]));
+    $coordinator = FieldCoordinator::query()->create([
+        'name' => $user->name,
+        'email' => $user->email,
+        'coordinator_number' => '69.1.13.03.99.004',
+        'is_active' => true,
+    ]);
+    EventCourtAssignment::query()->create([
+        'event_court_id' => $court2->id,
+        'staff_type' => 'field_coordinator',
+        'staff_id' => $coordinator->id,
+        'role' => 'court_coordinator',
+    ]);
+
+    $response = $this->actingAs($user)->get(route('admin.panitera.index', ['event_id' => $event->id, 'court_id' => $court2->id]));
 
     $response->assertOk();
     $response->assertInertia(fn ($page) => $page
@@ -1130,6 +1218,7 @@ test('panitera can access court coordinator at admin/panitera scoped to assigned
         ->where('isPanitera', true)
         ->where('canSwitchCourt', false)
         ->where('selectedCourtId', $court1->id)
+        ->where('selectedCourt.id', $court1->id)
         ->has('courts', 1)
         ->where('courts.0.id', $court1->id)
     );
@@ -1173,6 +1262,16 @@ test('panitera without specific court assignment has access to all courts at adm
         ->where('canSwitchCourt', true)
         ->has('courts', 2)
     );
+
+    $this->get(route('admin.panitera.index', ['event_id' => $event->id, 'court_id' => $court2->id]), [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $response->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Arbitration/CourtCoordinator',
+        'X-Inertia-Partial-Data' => 'isAssigned,selectedCourtId,selectedCourt,panel,reserves,categories',
+    ])->assertOk()
+        ->assertJsonPath('props.selectedCourt.id', $court2->id)
+        ->assertJsonMissingPath('props.events')
+        ->assertJsonMissingPath('props.courts');
 });
 
 test('panitera cannot operate court outside assigned court', function () {
@@ -1223,6 +1322,38 @@ test('panitera cannot operate court outside assigned court', function () {
     ]));
 
     $response->assertForbidden();
+
+    $this->postJson(route('admin.panitera.courts.duty.reset', [
+        'eventCourt' => $court1->id,
+        'event_id' => $event->id,
+    ]), ['scope' => 'all'])->assertForbidden();
+    $this->postJson(route('admin.panitera.courts.duty.reset', [
+        'eventCourt' => $court1->id,
+        'event_id' => $event->id,
+    ]), ['scope' => 'unexpected'])->assertUnprocessable();
+    $this->postJson(route('admin.panitera.courts.check-in-codes', [
+        'eventCourt' => $court2->id,
+        'event_id' => $event->id,
+    ]))->assertForbidden();
+    $category = EventMatchCategory::create(['event_id' => $event->id, 'name' => 'Randori', 'type' => 'randori', 'gender' => 'male']);
+    $this->getJson(route('admin.panitera.courts.categories.matches', [
+        'eventCourt' => $court2->id,
+        'event_id' => $event->id,
+        'matchCategory' => $category->id,
+    ]))->assertForbidden();
+    $this->assertDatabaseCount('referee_check_in_codes', 0);
+
+    $referee = Referee::create(['name' => 'Wasit Court 2', 'is_active' => true]);
+    $assignment = $court2->assignments()->create([
+        'staff_type' => 'referee',
+        'staff_id' => $referee->id,
+        'role' => 'reserve',
+    ]);
+    $this->postJson(route('admin.panitera.courts.swap', [
+        'eventCourt' => $court1->id,
+        'event_id' => $event->id,
+    ]), ['source_referee_id' => $referee->id, 'target_role' => 'reserve'])->assertForbidden();
+    expect($assignment->fresh()->event_court_id)->toBe($court2->id);
 });
 
 test('court panel generation alternates IV DAN and III DAN referees according to Pak Budi rules', function () {
@@ -1317,4 +1448,79 @@ test('court panel generation alternates IV DAN and III DAN referees according to
     $activeRefs = Referee::whereIn('id', $activeStaffIds)->get();
     expect($activeRefs->where('dan_grade', 'IV DAN')->count())->toBe(3);
     expect($activeRefs->where('dan_grade', 'III DAN')->count())->toBe(2);
+});
+
+test('resetToReserve moves all active tatami referees to reserve and allows reassigning roster', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('Super Admin');
+
+    $event = Event::query()->create([
+        'name' => 'POPDA XV Jatim 2026',
+        'slug' => 'popda-xv-jatim-2026',
+        'venue' => 'SMKN 1 Geneng',
+        'city' => 'Ngawi',
+        'start_date' => '2026-11-07',
+        'end_date' => '2026-11-09',
+        'is_active' => true,
+    ]);
+
+    $court = EventCourt::query()->create([
+        'event_id' => $event->id,
+        'name' => 'Court 1',
+        'order' => 1,
+        'is_active' => true,
+    ]);
+
+    $chief = Referee::query()->create([
+        'name' => 'Wasit Satu',
+        'dan_grade' => 'IV DAN',
+        'license_number' => 'W-RST-1',
+        'region' => 'Surabaya',
+        'is_active' => true,
+    ]);
+    $asst = Referee::query()->create([
+        'name' => 'Wasit Dua',
+        'dan_grade' => 'III DAN',
+        'license_number' => 'W-RST-2',
+        'region' => 'Malang',
+        'is_active' => true,
+    ]);
+
+    EventCourtAssignment::query()->create([
+        'event_court_id' => $court->id,
+        'staff_type' => 'referee',
+        'staff_id' => $chief->id,
+        'role' => 'chief',
+    ]);
+    EventCourtAssignment::query()->create([
+        'event_court_id' => $court->id,
+        'staff_type' => 'referee',
+        'staff_id' => $asst->id,
+        'role' => 'assistant_1',
+    ]);
+
+    // 1. Reset semua wasit ke cadangan
+    $resetResponse = $this->actingAs($admin)->post(
+        route('admin.koordinator-court.panel.reset-to-reserve', ['eventCourt' => $court->id]),
+        ['event_id' => $event->id]
+    );
+
+    $resetResponse->assertSessionHas('success');
+    expect(EventCourtAssignment::query()->where('event_court_id', $court->id)->where('role', 'reserve')->count())->toBe(2);
+    expect(EventCourtAssignment::query()->where('event_court_id', $court->id)->where('role', '!=', 'reserve')->count())->toBe(0);
+
+    // 2. Pilih kembali wasit dari cadangan ke posisi Wasit Utama (chief)
+    $assignResponse = $this->actingAs($admin)->post(
+        route('admin.koordinator-court.swap', ['eventCourt' => $court->id]),
+        [
+            'event_id' => $event->id,
+            'source_referee_id' => $asst->id,
+            'target_referee_id' => null,
+            'target_role' => 'chief',
+        ]
+    );
+
+    $assignResponse->assertSessionHasNoErrors();
+    expect(EventCourtAssignment::query()->where('event_court_id', $court->id)->where('staff_id', $asst->id)->value('role'))->toBe('chief');
+    expect(EventCourtAssignment::query()->where('event_court_id', $court->id)->where('staff_id', $chief->id)->value('role'))->toBe('reserve');
 });

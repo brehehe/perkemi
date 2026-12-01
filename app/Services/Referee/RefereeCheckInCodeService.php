@@ -6,6 +6,7 @@ use App\Models\Event;
 use App\Models\EventCourt;
 use App\Models\RefereeCheckInCode;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
 
 class RefereeCheckInCodeService
@@ -63,16 +64,62 @@ class RefereeCheckInCodeService
         ?string $role,
         CarbonInterface $expiresAt,
     ): array {
-        $record = RefereeCheckInCode::query()
-            ->where('event_id', $event->id)
-            ->where('type', RefereeCheckInCode::TypeCourt)
-            ->where('event_court_id', $court->id)
-            ->when(
-                $role !== null,
-                fn ($query) => $query->where('role', $role),
-                fn ($query) => $query->whereNull('role'),
-            )
-            ->first();
+        return $this->courtCheckIns($event, $court, [$role], $expiresAt)[$role ?? ''];
+    }
+
+    /**
+     * @param  list<string>  $roles
+     * @return array<string, array{code: string, url: string}>
+     */
+    public function issueCourtRoleCheckIns(Event $event, EventCourt $court, array $roles): array
+    {
+        return $this->courtCheckIns($event, $court, $roles, now()->addDays(7), reuseValid: true);
+    }
+
+    /**
+     * @param  list<string|null>  $roles
+     * @return array<string, array{code: string, url: string}>
+     */
+    private function courtCheckIns(Event $event, EventCourt $court, array $roles, CarbonInterface $expiresAt, bool $reuseValid = false): array
+    {
+        return DB::transaction(function () use ($event, $court, $roles, $expiresAt, $reuseValid): array {
+            $event->courts()->lockForUpdate()->findOrFail($court->id, ['id']);
+            $records = RefereeCheckInCode::query()
+                ->where('event_id', $event->id)
+                ->where('type', RefereeCheckInCode::TypeCourt)
+                ->where('event_court_id', $court->id)
+                ->where(function ($query) use ($roles): void {
+                    $query->whereIn('role', array_filter($roles));
+                    if (in_array(null, $roles, true)) {
+                        $query->orWhereNull('role');
+                    }
+                })
+                ->orderBy('id')
+                ->get()
+                ->groupBy(fn (RefereeCheckInCode $record): string => $record->role ?? '');
+
+            $codes = [];
+            foreach ($roles as $role) {
+                $key = $role ?? '';
+                $codes[$key] = $this->storeCourtCheckIn($event, $court, $role, $expiresAt, $records->get($key)?->first(), $reuseValid);
+            }
+
+            return $codes;
+        });
+    }
+
+    /** @return array{code: string, url: string} */
+    private function storeCourtCheckIn(
+        Event $event,
+        EventCourt $court,
+        ?string $role,
+        CarbonInterface $expiresAt,
+        ?RefereeCheckInCode $record,
+        bool $reuseValid,
+    ): array {
+        if ($reuseValid && $record?->expires_at?->isFuture()) {
+            $expiresAt = $record->expires_at;
+        }
 
         $code = $record?->code ?? $this->generateUniqueCode();
 
@@ -141,10 +188,6 @@ class RefereeCheckInCodeService
         } while (
             RefereeCheckInCode::query()
                 ->where('code', $code)
-                ->where(function ($query) {
-                    $query->whereNull('expires_at')
-                        ->orWhere('expires_at', '>', now());
-                })
                 ->exists()
         );
 

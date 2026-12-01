@@ -9,15 +9,17 @@ use App\Http\Controllers\Controller;
 use App\Models\Event;
 use App\Models\EventCourt;
 use App\Models\EventCourtAssignment;
+use App\Models\EventMatchCategory;
 use App\Models\FieldCoordinator;
 use App\Models\Referee;
 use App\Models\RefereeAttendance;
 use App\Models\RefereeCourtAssignmentHistory;
 use App\Models\RefereeCourtAttendance;
-use App\Models\TournamentMatch;
+use App\Services\Panitera\CourtCoordinatorData;
 use App\Services\Panitera\EventContext;
 use App\Services\Panitera\PaniteraCourtAccess;
 use App\Services\Referee\RefereeCheckInCodeService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -33,7 +35,7 @@ class CourtCoordinatorController extends Controller
         Request $request,
         EventContext $eventContext,
         PaniteraCourtAccess $courtAccess,
-        RefereeCheckInCodeService $refereeCodeService,
+        CourtCoordinatorData $courtData,
     ): Response {
         $event = $eventContext->eventFor($request);
         $user = $request->user();
@@ -68,251 +70,43 @@ class CourtCoordinatorController extends Controller
             $assignedCourtId = $paniteraAssignedCourtIds->first();
         }
 
-        // Active courts for this event
-        $allCourts = $event->courts()
+        $restrictedCourtIds = $isPanitera && $paniteraAssignedCourtIds !== null
+            ? $paniteraAssignedCourtIds->all()
+            : ($isSupervisor || $isPanitera ? null : array_filter([$assignedCourtId]));
+        $visibleCourts = $event->courts()
             ->where('is_active', true)
+            ->when($restrictedCourtIds !== null, fn ($query) => $query->whereKey($restrictedCourtIds))
             ->orderBy('order')
             ->orderBy('id')
-            ->with(['assignments' => fn ($q) => $q->where('staff_type', 'field_coordinator')->where('role', 'court_coordinator')])
-            ->get();
-
-        $coordinatorMap = FieldCoordinator::query()
-            ->whereIn('id', EventCourtAssignment::query()
-                ->whereIn('event_court_id', $allCourts->pluck('id'))
+            ->with(['assignments' => fn ($query) => $query
                 ->where('staff_type', 'field_coordinator')
                 ->where('role', 'court_coordinator')
-                ->pluck('staff_id'))
-            ->get()
-            ->keyBy('id');
+                ->select(['id', 'event_court_id', 'staff_id', 'role'])])
+            ->get(['id', 'event_id', 'name', 'location', 'access_code', 'is_active']);
 
         $canSwitchCourt = $isSupervisor
-            || ($isPanitera && ($paniteraAssignedCourtIds === null || $paniteraAssignedCourtIds->count() > 1));
+            || ($isPanitera && ($paniteraAssignedCourtIds === null || $visibleCourts->count() > 1));
+        $requestedCourtId = $request->string('court_id')->toString();
+        $selectedCourt = ($isSupervisor || $isPanitera)
+            ? ($visibleCourts->firstWhere('id', $requestedCourtId)
+                ?? $visibleCourts->firstWhere('id', $assignedCourtId)
+                ?? $visibleCourts->first())
+            : $visibleCourts->firstWhere('id', $assignedCourtId);
+        $selectedCourtId = $selectedCourt?->id;
 
-        // Determine which court is being viewed
-        $selectedCourtId = null;
-        if ($isSupervisor || ($isPanitera && $paniteraAssignedCourtIds === null)) {
-            $requestedCourtId = $request->string('court_id')->toString();
-            if ($requestedCourtId && $allCourts->contains('id', $requestedCourtId)) {
-                $selectedCourtId = $requestedCourtId;
-            } elseif ($assignedCourtId && $allCourts->contains('id', $assignedCourtId)) {
-                $selectedCourtId = $assignedCourtId;
-            } else {
-                $selectedCourtId = $allCourts->first()?->id;
-            }
-        } elseif ($isPanitera && $paniteraAssignedCourtIds !== null) {
-            $requestedCourtId = $request->string('court_id')->toString();
-            if ($requestedCourtId && $paniteraAssignedCourtIds->contains($requestedCourtId) && $allCourts->contains('id', $requestedCourtId)) {
-                $selectedCourtId = $requestedCourtId;
-            } else {
-                $selectedCourtId = $assignedCourtId;
-            }
-        } else {
-            // Strictly locked to assigned court
-            $selectedCourtId = $assignedCourtId;
-        }
-
-        $visibleCourts = ($isPanitera && $paniteraAssignedCourtIds !== null)
-            ? $allCourts->whereIn('id', $paniteraAssignedCourtIds)->values()
-            : $allCourts;
-
-        $courtsData = $visibleCourts->map(function (EventCourt $court) use ($coordinatorMap): array {
-            $coordAssignment = $court->assignments->first();
-            $coordinator = $coordAssignment ? $coordinatorMap->get($coordAssignment->staff_id) : null;
-
-            return [
-                'id' => $court->id,
-                'name' => $court->name,
-                'location' => $court->location,
-                'access_code' => $court->access_code,
-                'is_active' => (bool) $court->is_active,
-                'coordinator' => $coordinator ? [
-                    'id' => $coordinator->id,
-                    'name' => $coordinator->name,
-                    'coordinator_number' => $coordinator->coordinator_number,
-                    'region' => $coordinator->region,
-                    'phone' => $coordinator->phone,
-                ] : null,
-            ];
-        });
-
-        $selectedCourt = $selectedCourtId ? $allCourts->firstWhere('id', $selectedCourtId) : null;
-
-        $panelData = [];
-        $reservesData = [];
-        $categoriesData = [];
-        $dutyCountsByReferee = collect();
-        $today = now()->toDateString();
-
-        if ($selectedCourt) {
-            // 1. Current Panel for selected court
-            $refereeAssignments = EventCourtAssignment::query()
-                ->where('event_court_id', $selectedCourt->id)
-                ->where('staff_type', 'referee')
-                ->get();
-
-            $courtRefereeIds = $refereeAssignments->pluck('staff_id')->unique();
-
-            $courtReferees = Referee::query()
-                ->whereIn('id', $courtRefereeIds)
-                ->get()
+        $coordinatorMap = null;
+        $coordinators = function () use ($visibleCourts, &$coordinatorMap): Collection {
+            return $coordinatorMap ??= FieldCoordinator::query()
+                ->whereKey($visibleCourts->flatMap(fn (EventCourt $court) => $court->assignments->pluck('staff_id'))->unique()->values()->all())
+                ->get(['id', 'name', 'coordinator_number', 'region', 'phone'])
                 ->keyBy('id');
-
-            // Today's court attendances (QR scans)
-            $courtAttendances = RefereeCourtAttendance::query()
-                ->whereBelongsTo($event)
-                ->where('event_court_id', $selectedCourt->id)
-                ->whereDate('attendance_date', $today)
-                ->get()
-                ->keyBy('referee_id');
-
-            // Compute Duty Counts for all referees involved
-            $historyQuery = RefereeCourtAssignmentHistory::query()
-                ->where('event_id', $event->id)
-                ->where('action', RefereeCourtAssignmentHistory::ActionAssigned);
-
-            $courtHistoryCounts = (clone $historyQuery)
-                ->where('event_court_id', $selectedCourt->id)
-                ->selectRaw('referee_id, COUNT(*) as count')
-                ->groupBy('referee_id')
-                ->pluck('count', 'referee_id');
-
-            $totalHistoryCounts = (clone $historyQuery)
-                ->selectRaw('referee_id, COUNT(*) as count')
-                ->groupBy('referee_id')
-                ->pluck('count', 'referee_id');
-
-            $activeRoleOrder = [
-                RefereeCourtRole::Chief->value => 'Wasit Utama',
-                RefereeCourtRole::RegionalOne->value => 'Wasit Pembantu 1 / Wasit Nasional 1',
-                RefereeCourtRole::RegionalTwo->value => 'Wasit Pembantu 2 / Wasit Nasional 2',
-                RefereeCourtRole::AssistantOne->value => 'Wasit Pembantu 3 / Wasit Daerah 1',
-                RefereeCourtRole::AssistantTwo->value => 'Wasit Pembantu 4 / Wasit Daerah 2',
-            ];
-
-            $expiresAt = now()->addDays(7);
-            $courtCheckInData = $refereeCodeService->issueCourtCheckIn($event, $selectedCourt, null, $expiresAt);
-            $courtCheckInUrl = $courtCheckInData['url'];
-            $courtCheckInCode = $courtCheckInData['code'];
-
-            $panelData = collect($activeRoleOrder)->map(function (string $roleLabel, string $roleKey) use (
-                $refereeAssignments, $courtReferees, $courtAttendances, $courtHistoryCounts, $totalHistoryCounts, $event, $selectedCourt, $expiresAt, $refereeCodeService
-            ): array {
-                $assignment = $refereeAssignments->firstWhere('role', $roleKey);
-                $ref = $assignment ? $courtReferees->get($assignment->staff_id) : null;
-                $att = $assignment ? $courtAttendances->get($assignment->staff_id) : null;
-                $roleCheckInData = $refereeCodeService->issueCourtCheckIn($event, $selectedCourt, $roleKey, $expiresAt);
-
-                return [
-                    'id' => $assignment?->id,
-                    'role' => $roleKey,
-                    'role_label' => $roleLabel,
-                    'check_in_url' => $roleCheckInData['url'],
-                    'check_in_code' => $roleCheckInData['code'],
-                    'referee' => $ref ? [
-                        'id' => $ref->id,
-                        'name' => $ref->name,
-                        'dan_grade' => $ref->dan_grade,
-                        'license_number' => $ref->license_number,
-                        'certification_level' => $ref->certification_level,
-                        'region' => $ref->region,
-                        'profile_photo_url' => $ref->profile_photo_url ?? null,
-                        'court_duty_count' => (int) ($courtHistoryCounts->get($ref->id) ?? 0),
-                        'total_duty_count' => (int) ($totalHistoryCounts->get($ref->id) ?? 0),
-                    ] : null,
-                    'is_checked_in' => $att !== null,
-                    'checked_in_at' => $att?->checked_in_at?->translatedFormat('H:i') ?? null,
-                ];
-            })->values()->all();
-
-            $reservesData = $refereeAssignments
-                ->where('role', 'reserve')
-                ->map(function (EventCourtAssignment $assignment) use (
-                    $courtReferees, $courtAttendances, $courtHistoryCounts, $totalHistoryCounts, $event, $selectedCourt, $expiresAt, $refereeCodeService
-                ): array {
-                    $ref = $courtReferees->get($assignment->staff_id);
-                    $att = $courtAttendances->get($assignment->staff_id);
-                    $reserveCheckInData = $refereeCodeService->issueCourtCheckIn($event, $selectedCourt, 'reserve', $expiresAt);
-
-                    return [
-                        'id' => $assignment->id,
-                        'role' => 'reserve',
-                        'role_label' => 'Wasit Cadangan',
-                        'check_in_url' => $reserveCheckInData['url'],
-                        'check_in_code' => $reserveCheckInData['code'],
-                        'referee' => $ref ? [
-                            'id' => $ref->id,
-                            'name' => $ref->name,
-                            'dan_grade' => $ref->dan_grade,
-                            'license_number' => $ref->license_number,
-                            'certification_level' => $ref->certification_level,
-                            'region' => $ref->region,
-                            'court_duty_count' => (int) ($courtHistoryCounts->get($ref->id) ?? 0),
-                            'total_duty_count' => (int) ($totalHistoryCounts->get($ref->id) ?? 0),
-                        ] : null,
-                        'is_checked_in' => $att !== null,
-                        'checked_in_at' => $att?->checked_in_at?->translatedFormat('H:i') ?? null,
-                    ];
-                })->values()->all();
-
-            // 2. Scheduled Match Categories on this Court
-            $courtMatches = TournamentMatch::query()
-                ->whereBelongsTo($event)
-                ->where('event_court_id', $selectedCourt->id)
-                ->where('is_bye', false)
-                ->with([
-                    'matchCategory:id,name,type,gender,order',
-                    'redEntry.athlete.contingent:id,name',
-                    'blueEntry.athlete.contingent:id,name',
-                    'participantEntry.athlete.contingent:id,name',
-                ])
-                ->orderByRaw('scheduled_start_at IS NULL')
-                ->orderBy('scheduled_start_at')
-                ->orderBy('match_sequence')
-                ->get();
-
-            $matchesByCategory = $courtMatches->groupBy('event_match_category_id');
-
-            $categoriesData = $matchesByCategory->map(function (Collection $matches, string $categoryId): array {
-                $category = $matches->first()?->matchCategory;
-                $earliestMatch = $matches->filter(fn ($m) => $m->scheduled_start_at !== null)->first();
-                $total = $matches->count();
-                $completed = $matches->where('status', 'completed')->count();
-
-                return [
-                    'id' => $categoryId,
-                    'name' => $category?->name ?? 'Kategori Pertandingan',
-                    'type' => $category?->type ?? 'randori',
-                    'gender' => $category?->gender ?? 'campuran',
-                    'total_matches' => $total,
-                    'completed_matches' => $completed,
-                    'is_completed' => $total > 0 && $completed >= $total,
-                    'scheduled_time' => $earliestMatch?->scheduled_start_at?->translatedFormat('d M Y, H:i') ?? 'Jadwal belum ditentukan',
-                    'matches' => $matches->map(function (TournamentMatch $m) use ($category): array {
-                        $akaName = $m->redEntry?->athlete?->name ?: $m->red_label ?: 'AKA';
-                        $akaContingent = $m->redEntry?->athlete?->contingent?->name ?: '';
-                        $shiroName = $m->blueEntry?->athlete?->name ?: $m->blue_label ?: 'SHIRO';
-                        $shiroContingent = $m->blueEntry?->athlete?->contingent?->name ?: '';
-
-                        if ($category?->type === 'embu' && ($m->participant_label || $m->participantEntry)) {
-                            $akaName = $m->participantEntry?->athlete?->name ?: $m->participant_label ?: 'Kontestan';
-                            $akaContingent = $m->participantEntry?->athlete?->contingent?->name ?: '';
-                        }
-
-                        return [
-                            'id' => $m->id,
-                            'sequence' => $m->match_sequence,
-                            'round_label' => $m->round_label,
-                            'status' => $m->status,
-                            'aka_name' => $akaName,
-                            'aka_contingent' => $akaContingent,
-                            'shiro_name' => $shiroName,
-                            'shiro_contingent' => $shiroContingent,
-                            'scheduled_time' => $m->scheduled_start_at?->translatedFormat('H:i') ?? '—',
-                        ];
-                    })->values()->all(),
-                ];
-            })->values()->all();
-        }
+        };
+        $rosterData = null;
+        $roster = function () use ($selectedCourt, $courtData, &$rosterData): array {
+            return $rosterData ??= $selectedCourt
+                ? $courtData->roster($selectedCourt)
+                : ['panel' => [], 'reserves' => [], 'has_panel' => false, 'panel_ready' => false];
+        };
 
         $baseUrl = $request->is('admin/panitera*') ? '/admin/panitera' : '/admin/koordinator-court';
 
@@ -326,34 +120,79 @@ class CourtCoordinatorController extends Controller
                 'start_date' => $event->start_date?->translatedFormat('d M Y'),
                 'end_date' => $event->end_date?->translatedFormat('d M Y'),
             ],
-            'events' => $eventContext->accessibleEvents($request),
+            'events' => fn () => $eventContext->accessibleEvents($request),
             'isSupervisor' => $isSupervisor,
             'isPanitera' => $isPanitera,
             'canSwitchCourt' => $canSwitchCourt,
             'isAssigned' => $selectedCourt !== null,
             'assignedCourtId' => $assignedCourtId,
             'selectedCourtId' => $selectedCourtId,
-            'selectedCourt' => $selectedCourt ? [
-                'id' => $selectedCourt->id,
-                'name' => $selectedCourt->name,
-                'location' => $selectedCourt->location,
-                'access_code' => $selectedCourt->access_code,
-                'check_in_url' => $courtCheckInUrl ?? null,
-                'check_in_code' => $courtCheckInCode ?? null,
-                'has_panel' => collect($panelData)->some(fn ($p) => $p['referee'] !== null),
-                'panel_ready' => collect($panelData)->every(fn ($p) => $p['referee'] !== null && $p['is_checked_in']),
-                'coordinator' => $selectedCourt->assignments
-                    ->firstWhere('role', 'court_coordinator') ? [
-                        'name' => $coordinatorMap->get($selectedCourt->assignments->firstWhere('role', 'court_coordinator')->staff_id)?->name ?? '—',
-                        'coordinator_number' => $coordinatorMap->get($selectedCourt->assignments->firstWhere('role', 'court_coordinator')->staff_id)?->coordinator_number ?? '—',
-                        'region' => $coordinatorMap->get($selectedCourt->assignments->firstWhere('role', 'court_coordinator')->staff_id)?->region ?? '—',
-                    ] : null,
-            ] : null,
-            'courts' => $courtsData,
-            'panel' => $panelData,
-            'reserves' => $reservesData,
-            'categories' => $categoriesData,
+            'selectedCourt' => function () use ($selectedCourt, $roster, $coordinators): ?array {
+                if (! $selectedCourt) {
+                    return null;
+                }
+
+                $coordinator = $coordinators()->get($selectedCourt->assignments->first()?->staff_id);
+                $status = $roster();
+
+                return [
+                    'id' => $selectedCourt->id,
+                    'name' => $selectedCourt->name,
+                    'location' => $selectedCourt->location,
+                    'access_code' => $selectedCourt->access_code,
+                    'has_panel' => $status['has_panel'],
+                    'panel_ready' => $status['panel_ready'],
+                    'coordinator' => $coordinator?->only(['name', 'coordinator_number', 'region']),
+                ];
+            },
+            'courts' => fn () => $visibleCourts->map(fn (EventCourt $court): array => [
+                'id' => $court->id,
+                'name' => $court->name,
+                'location' => $court->location,
+                'is_active' => (bool) $court->is_active,
+                'coordinator' => $coordinators()->get($court->assignments->first()?->staff_id)
+                    ?->only(['id', 'name', 'coordinator_number', 'region', 'phone']),
+            ]),
+            'panel' => fn () => $roster()['panel'],
+            'reserves' => fn () => $roster()['reserves'],
+            'categories' => fn () => $selectedCourt ? $courtData->categories($selectedCourt) : [],
         ]);
+    }
+
+    public function categoryMatches(
+        Request $request,
+        EventCourt $eventCourt,
+        EventMatchCategory $matchCategory,
+        EventContext $eventContext,
+        CourtCoordinatorData $courtData,
+    ): JsonResponse {
+        $event = $eventContext->eventFor($request);
+        $this->ensureCanOperateCourt($request, $event, $eventCourt);
+        abort_unless($eventCourt->is_active && $matchCategory->event_id === $event->id, 404);
+
+        $page = $request->validate(['page' => ['sometimes', 'integer', 'min:1', 'max:100000']]);
+        $matches = $courtData->matches($eventCourt, $matchCategory, (int) ($page['page'] ?? 1));
+
+        return response()->json([
+            'data' => $matches->items(),
+            'current_page' => $matches->currentPage(),
+            'has_more' => $matches->hasMorePages(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function checkInCodes(
+        Request $request,
+        EventCourt $eventCourt,
+        EventContext $eventContext,
+        RefereeCheckInCodeService $refereeCodeService,
+    ): JsonResponse {
+        $event = $eventContext->eventFor($request);
+        $this->ensureCanOperateCourt($request, $event, $eventCourt);
+        abort_unless($eventCourt->is_active, 404);
+
+        $codes = $refereeCodeService->issueCourtRoleCheckIns($event, $eventCourt, array_keys(CourtCoordinatorData::ActiveRoles));
+
+        return response()->json(['codes' => $codes])->header('Cache-Control', 'private, no-store');
     }
 
     public function generatePanel(
@@ -516,7 +355,7 @@ class CourtCoordinatorController extends Controller
         SwapOrMoveRefereeAction $swapAction,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
-        $this->ensureCanOperateCourt($request, $event, $eventCourt);
+        $allowedCourtIds = $this->ensureCanOperateCourt($request, $event, $eventCourt);
 
         $validated = $request->validate([
             'source_referee_id' => ['required', 'uuid', 'exists:referees,id'],
@@ -542,6 +381,7 @@ class CourtCoordinatorController extends Controller
             targetCourt: $eventCourt,
             targetRole: $validated['target_role'] ?? null,
             changedByUserId: $request->user()?->id,
+            allowedCourtIds: $allowedCourtIds,
         );
 
         return back()->with('success', $message);
@@ -555,7 +395,8 @@ class CourtCoordinatorController extends Controller
         $event = $eventContext->eventFor($request);
         $this->ensureCanOperateCourt($request, $event, $eventCourt);
 
-        $scope = $request->input('scope', 'court'); // 'court' atau 'all'
+        $scope = $request->validate(['scope' => ['sometimes', 'required', 'in:court,all']])['scope'] ?? 'court';
+        abort_if($scope === 'all' && ! $request->user()?->hasAnyRole(['Super Admin', 'Admin', 'Pertandingan', 'Arbitrase']), 403);
 
         DB::transaction(function () use ($event, $eventCourt, $scope): void {
             $query = RefereeCourtAssignmentHistory::query()
@@ -624,20 +465,72 @@ class CourtCoordinatorController extends Controller
         return back()->with('success', "Penugasan wasit pada {$eventCourt->name} berhasil direset. Riwayat tugas dan seluruh nilai pertandingan tetap aman.");
     }
 
-    private function ensureCanOperateCourt(Request $request, Event $event, EventCourt $court): void
+    public function resetToReserve(
+        Request $request,
+        EventCourt $eventCourt,
+        EventContext $eventContext,
+    ): RedirectResponse {
+        $event = $eventContext->eventFor($request);
+        $this->ensureCanOperateCourt($request, $event, $eventCourt);
+
+        DB::transaction(function () use ($event, $eventCourt, $request): void {
+            $assignments = EventCourtAssignment::query()
+                ->where('event_court_id', $eventCourt->id)
+                ->where('staff_type', 'referee')
+                ->where('role', '!=', 'reserve')
+                ->lockForUpdate()
+                ->get();
+
+            if ($assignments->isEmpty()) {
+                return;
+            }
+
+            $batchId = (string) Str::uuid();
+            $occurredAt = now();
+
+            foreach ($assignments as $assignment) {
+                RefereeCourtAssignmentHistory::query()->create([
+                    'event_id' => $event->id,
+                    'event_court_id' => $eventCourt->id,
+                    'referee_id' => $assignment->staff_id,
+                    'changed_by_user_id' => $request->user()?->id,
+                    'batch_id' => $batchId,
+                    'action' => RefereeCourtAssignmentHistory::ActionReset,
+                    'role' => $assignment->role,
+                    'occurred_at' => $occurredAt,
+                ]);
+            }
+
+            RefereeCourtAttendance::query()
+                ->whereBelongsTo($event)
+                ->where('event_court_id', $eventCourt->id)
+                ->whereIn('referee_id', $assignments->pluck('staff_id')->all())
+                ->whereDate('attendance_date', now()->toDateString())
+                ->delete();
+
+            EventCourtAssignment::query()
+                ->whereKey($assignments->modelKeys())
+                ->update(['role' => 'reserve']);
+        });
+
+        return back()->with('success', "Seluruh wasit pada {$eventCourt->name} telah dipindahkan ke pool cadangan. Silakan pilih ulang susunan 5 wasit tatami.");
+    }
+
+    /** @return list<string>|null */
+    private function ensureCanOperateCourt(Request $request, Event $event, EventCourt $court): ?array
     {
         abort_unless($court->event_id === $event->id, 404);
 
         $user = $request->user();
         if ($user?->hasAnyRole(['Super Admin', 'Admin', 'Pertandingan', 'Arbitrase'])) {
-            return;
+            return null;
         }
 
         if ($user?->hasRole('Panitera')) {
             $courtAccess = app(PaniteraCourtAccess::class);
             $assignedCourtIds = $courtAccess->assignedCourtIds($request, $event);
             if ($assignedCourtIds === null || $assignedCourtIds->contains($court->id)) {
-                return;
+                return $assignedCourtIds?->values()->all();
             }
 
             abort(403, 'Anda hanya dapat mengelola court yang ditugaskan kepada Anda.');
@@ -662,5 +555,7 @@ class CourtCoordinatorController extends Controller
             ->exists();
 
         abort_unless($isAssigned, 403, 'Anda hanya dapat mengelola court yang ditugaskan kepada Anda.');
+
+        return [$court->id];
     }
 }

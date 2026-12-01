@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Panitera\ChampionResultService;
 use App\Services\Panitera\RandoriResultService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
@@ -232,11 +233,16 @@ test('GF2 is activated and played when Lower Bracket (LB) finalist wins Grand Fi
         ->and($gf2->metadata['gf2_status'])->toBe('active')
         ->and(str_contains((string) ($gf2->metadata['notes'] ?? ''), 'GF2 diaktifkan karena pemenang Grand Final'))->toBeTrue();
 
-    // Now GF2 is played and Blue wins GF2 to become Champion!
+    $recap = route('admin.panitera.randori-result.index', ['event_id' => $event->id, 'category' => $category->id]);
+    $this->actingAs($user)->get($recap)->assertInertia(fn (Assert $page) => $page
+        ->where('championship.generation_ready', false)
+        ->where('championship.generation_message', 'Selesaikan Grand Final Ulang (GF2) sebelum menetapkan juara.'));
+
+    // The GF2 winner differs from the first Grand Final winner.
     $service->record(
         $gf2,
-        akaBreakdown: ['waza_ari' => 0, 'ippon' => 0, 'total' => 0],
-        shiroBreakdown: ['waza_ari' => 1, 'ippon' => 0, 'total' => 5],
+        akaBreakdown: ['waza_ari' => 1, 'ippon' => 0, 'total' => 5],
+        shiroBreakdown: ['waza_ari' => 0, 'ippon' => 0, 'total' => 0],
         signatures: ['referee' => 'Wasit Utama'],
         signatureNames: null,
         notes: null,
@@ -246,8 +252,8 @@ test('GF2 is activated and played when Lower Bracket (LB) finalist wins Grand Fi
     $championService = app(ChampionResultService::class);
     $ranked = $championService->generate($event, $category);
 
-    expect($ranked->first()['contingent_name'])->toBe('Dojo 2')
+    expect($ranked->first()['contingent_name'])->toBe('Dojo 1')
         ->and($ranked->first()['rank']->value)->toBe(1)
-        ->and($ranked->get(1)['contingent_name'])->toBe('Dojo 1')
+        ->and($ranked->get(1)['contingent_name'])->toBe('Dojo 2')
         ->and($ranked->get(1)['rank']->value)->toBe(2);
 });

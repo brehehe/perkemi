@@ -1,4 +1,18 @@
-export default function PaniteraHeader({ title, description, icon = 'fa-clipboard-check', activeEvent }) {
+export default function PaniteraHeader({ title, description, icon = 'fa-clipboard-check', activeEvent, compact = false }) {
+    if (compact) {
+        return (
+            <header className="space-y-1">
+                <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
+                {activeEvent && (
+                    <p className="break-words text-sm text-slate-600 dark:text-slate-300">
+                        {[activeEvent.name, activeEvent.city].filter(Boolean).join(' · ')}
+                    </p>
+                )}
+                {description && <p className="text-sm text-slate-600 dark:text-slate-300">{description}</p>}
+            </header>
+        );
+    }
+
     return (
         <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl md:p-6">
             <div className="absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" />

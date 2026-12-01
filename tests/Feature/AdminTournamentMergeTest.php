@@ -6,8 +6,11 @@ use App\Models\Contingent;
 use App\Models\Event;
 use App\Models\EventMatchCategory;
 use App\Models\Registration;
+use App\Models\TournamentDrawing;
+use App\Models\TournamentMatch;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -68,11 +71,14 @@ test('renders active tenant event categories and their compatible merge targets'
         ->get('http://kejurda-merge-2026.localhost/admin/pertandingan/merge')
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Tournament/Merge')
-            ->has('categories', 2)
-            ->where('categories.0.id', $sourceCategory->id)
-            ->where('categories.0.status', 'under_quota')
-            ->where('categories.0.merge_targets.0.id', $targetCategory->id)
             ->where('canManageMerge', true)
+            ->missing('mergeBoard')
+            ->loadDeferredProps('merge-board', fn (Assert $deferred) => $deferred
+                ->has('mergeBoard.categories', 2)
+                ->where('mergeBoard.categories.0.id', $sourceCategory->id)
+                ->where('mergeBoard.categories.0.status', 'under_quota')
+                ->where('mergeBoard.categories.0.merge_targets.0.id', $targetCategory->id)
+                ->where('mergeBoard.summary.under_quota', 2))
         );
 });
 
@@ -110,11 +116,62 @@ test('event admin can persist a merge into a compatible category', function () {
         'is_active' => true,
     ]);
 
+    $targetDrawing = TournamentDrawing::create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $targetCategory->id,
+        'status' => 'published',
+        'bracket_type' => 'single_elimination',
+    ]);
+    $targetMatch = TournamentMatch::create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $targetCategory->id,
+        'tournament_drawing_id' => $targetDrawing->id,
+        'phase' => 'preliminary',
+        'round_label' => 'Babak 1',
+        'match_sequence' => 1,
+        'bracket_position' => 1,
+        'status' => 'pending',
+        'is_bye' => false,
+    ]);
+    $mergeUrl = "http://kejurda-simpan-merge-2026.localhost/admin/pertandingan/merge/{$sourceCategory->id}";
+
+    $this->actingAs($eventUser)->post($mergeUrl, ['target_category_id' => $targetCategory->id])
+        ->assertSessionHasErrors('merge');
+    expect($sourceCategory->fresh()->is_active)->toBeTrue()
+        ->and($targetDrawing->fresh()->status)->toBe('published');
+
+    $targetDrawing->update(['status' => 'generated']);
+    $targetMatch->update(['status' => 'in_progress']);
+    $this->post($mergeUrl, ['target_category_id' => $targetCategory->id])->assertSessionHasErrors('merge');
+
+    $targetMatch->update(['status' => 'pending']);
     $this->actingAs($eventUser)
         ->post("http://kejurda-simpan-merge-2026.localhost/admin/pertandingan/merge/{$sourceCategory->id}", [
             'target_category_id' => $targetCategory->id,
         ])
-        ->assertRedirect();
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    $this->assertSoftDeleted($targetDrawing);
+    $this->assertSoftDeleted($targetMatch);
+
+    $third = $event->matchCategories()->create([
+        'name' => 'Randori Putra Kelas 60 kg',
+        'type' => 'randori',
+        'gender' => 'male',
+        'is_active' => true,
+    ]);
+
+    $this->post("http://kejurda-simpan-merge-2026.localhost/admin/pertandingan/merge/{$targetCategory->id}", [
+        'target_category_id' => $third->id,
+    ])->assertSessionHasErrors('merge');
+
+    $this->post('http://kejurda-simpan-merge-2026.localhost/admin/pertandingan/merge/combine', [
+        'combined_name' => 'Gabungan bertingkat',
+        'source_category_ids' => [$targetCategory->id, $third->id],
+    ])->assertSessionHasErrors('merge');
+
+    expect($targetCategory->fresh()->merged_into_id)->toBeNull();
 
     $this->assertDatabaseHas('event_match_categories', [
         'id' => $sourceCategory->id,
@@ -218,18 +275,33 @@ test('event admin can combine three under quota embu categories into six teams',
     $this->actingAs($eventUser)
         ->get('http://kejurda-gabungan-embu-2026.localhost/admin/pertandingan/merge')
         ->assertInertia(fn (Assert $page) => $page
-            ->where('categories.3.id', $combined->id)
-            ->where('categories.3.participants_count', 6)
-            ->where('categories.3.participant_label', 'Tim')
-            ->has('categories.3.merged_sources', 3)
+            ->missing('mergeBoard')
+            ->loadDeferredProps('merge-board', fn (Assert $deferred) => $deferred
+                ->where('mergeBoard.categories.3.id', $combined->id)
+                ->where('mergeBoard.categories.3.participants_count', 6)
+                ->where('mergeBoard.categories.3.participant_label', 'Tim')
+                ->has('mergeBoard.categories.3.merged_sources', 3))
         );
 
     $this->actingAs($eventUser)
         ->get("http://kejurda-gabungan-embu-2026.localhost/admin/pertandingan/drawing?category={$combined->id}")
         ->assertInertia(fn (Assert $page) => $page
             ->where('selectedCategory', $combined->id)
-            ->has('contestants', 6)
+            ->loadDeferredProps('drawing-board', fn (Assert $board) => $board
+                ->has('drawingBoard.contestants', 6))
         );
+
+    $drawing = TournamentDrawing::create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $combined->id,
+        'status' => 'published',
+        'bracket_type' => 'embu_direct_final',
+    ]);
+
+    $this->delete("http://kejurda-gabungan-embu-2026.localhost/admin/pertandingan/merge/combine/{$combined->id}")
+        ->assertSessionHasErrors('merge');
+    expect($combined->fresh()->is_active)->toBeTrue();
+    $drawing->update(['status' => 'generated']);
 
     $this->actingAs($eventUser)
         ->delete("http://kejurda-gabungan-embu-2026.localhost/admin/pertandingan/merge/combine/{$combined->id}")
@@ -302,4 +374,174 @@ test('event admin cannot merge a category into a target from another tenant', fu
         'merged_into_id' => null,
         'is_active' => true,
     ]);
+});
+
+test('event admin cannot merge a category that already meets the event quota', function () {
+    config()->set('app.tenant_base_domain', 'localhost');
+
+    $eventUser = User::factory()->create();
+    $event = Event::create([
+        'name' => 'Kejurda Kuota Merge 2026',
+        'slug' => 'kejurda-kuota-merge-2026',
+        'tenant_subdomain' => 'kejurda-kuota-merge-2026',
+        'venue' => 'GOR Kertajaya',
+        'city' => 'Surabaya',
+        'start_date' => '2026-10-01',
+        'end_date' => '2026-10-03',
+        'minimum_entries_per_category' => 1,
+        'minimum_contingents_per_category' => 1,
+    ]);
+    $event->users()->attach($eventUser, ['access_role' => 'admin']);
+
+    $sourceCategory = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Putra Kelas 50 kg',
+        'type' => 'randori',
+        'gender' => 'male',
+        'capacity' => 8,
+        'order' => 1,
+        'is_active' => true,
+    ]);
+    $targetCategory = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Putra Kelas 55 kg',
+        'type' => 'randori',
+        'gender' => 'male',
+        'capacity' => 8,
+        'order' => 2,
+        'is_active' => true,
+    ]);
+    $contingent = Contingent::create([
+        'event_id' => $event->id,
+        'user_id' => $eventUser->id,
+        'name' => 'Kontingen Kuota',
+        'city' => 'Surabaya',
+        'manager_name' => 'Manajer Kuota',
+        'phone' => '081234567890',
+        'address' => 'Surabaya',
+        'status' => 'verified',
+    ]);
+    Registration::create([
+        'event_id' => $event->id,
+        'contingent_id' => $contingent->id,
+        'registration_number' => 'REG-KUOTA-1',
+        'status' => 'verified',
+        'payment_status' => 'verified',
+    ]);
+    $athlete = Athlete::create([
+        'contingent_id' => $contingent->id,
+        'name' => 'Atlet Memenuhi Kuota',
+        'gender' => 'L',
+        'kyu_dan' => 'Kyu 6',
+    ]);
+    AthleteMatchCategoryEntry::create([
+        'event_id' => $event->id,
+        'athlete_id' => $athlete->id,
+        'event_match_category_id' => $sourceCategory->id,
+    ]);
+
+    $this->actingAs($eventUser)
+        ->from('http://kejurda-kuota-merge-2026.localhost/admin/pertandingan/merge')
+        ->post("http://kejurda-kuota-merge-2026.localhost/admin/pertandingan/merge/{$sourceCategory->id}", [
+            'target_category_id' => $targetCategory->id,
+        ])
+        ->assertRedirect('http://kejurda-kuota-merge-2026.localhost/admin/pertandingan/merge')
+        ->assertSessionHasErrors('target_category_id');
+
+    $this->assertDatabaseHas('event_match_categories', [
+        'id' => $sourceCategory->id,
+        'merged_into_id' => null,
+        'is_active' => true,
+    ]);
+});
+
+test('merge quota calculation excludes a soft deleted athlete', function () {
+    config()->set('app.tenant_base_domain', 'localhost');
+
+    $eventUser = User::factory()->create();
+    $event = Event::create([
+        'name' => 'Kejurda Soft Delete Merge 2026',
+        'slug' => 'kejurda-soft-delete-merge-2026',
+        'tenant_subdomain' => 'kejurda-soft-delete-merge-2026',
+        'venue' => 'GOR Kertajaya',
+        'city' => 'Surabaya',
+        'start_date' => '2026-10-01',
+        'end_date' => '2026-10-03',
+        'minimum_entries_per_category' => 1,
+        'minimum_contingents_per_category' => 1,
+    ]);
+    $event->users()->attach($eventUser, ['access_role' => 'admin']);
+    $category = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Putra Kelas 60 kg',
+        'type' => 'randori',
+        'gender' => 'male',
+        'capacity' => 8,
+        'order' => 1,
+        'is_active' => true,
+    ]);
+    $contingent = Contingent::create([
+        'event_id' => $event->id,
+        'user_id' => $eventUser->id,
+        'name' => 'Kontingen Arsip',
+        'city' => 'Surabaya',
+        'manager_name' => 'Manajer Arsip',
+        'phone' => '081234567891',
+        'address' => 'Surabaya',
+        'status' => 'verified',
+    ]);
+    Registration::create([
+        'event_id' => $event->id,
+        'contingent_id' => $contingent->id,
+        'registration_number' => 'REG-ARSIP-1',
+        'status' => 'verified',
+        'payment_status' => 'verified',
+    ]);
+    $athlete = Athlete::create([
+        'contingent_id' => $contingent->id,
+        'name' => 'Atlet Terarsip',
+        'gender' => 'L',
+        'kyu_dan' => 'Kyu 6',
+    ]);
+    AthleteMatchCategoryEntry::create([
+        'event_id' => $event->id,
+        'athlete_id' => $athlete->id,
+        'event_match_category_id' => $category->id,
+    ]);
+    $athlete->delete();
+
+    $this->actingAs($eventUser)
+        ->get('http://kejurda-soft-delete-merge-2026.localhost/admin/pertandingan/merge')
+        ->assertInertia(fn (Assert $page) => $page
+            ->missing('mergeBoard')
+            ->loadDeferredProps('merge-board', fn (Assert $deferred) => $deferred
+                ->where('mergeBoard.categories.0.participants_count', 0)
+                ->where('mergeBoard.categories.0.contingents_count', 0)
+                ->where('mergeBoard.categories.0.status', 'under_quota'))
+        );
+});
+
+test('combined merge limits the number of source categories per request', function () {
+    config()->set('app.tenant_base_domain', 'localhost');
+
+    $eventUser = User::factory()->create();
+    $event = Event::create([
+        'name' => 'Kejurda Batas Merge 2026',
+        'slug' => 'kejurda-batas-merge-2026',
+        'tenant_subdomain' => 'kejurda-batas-merge-2026',
+        'venue' => 'GOR Kertajaya',
+        'city' => 'Surabaya',
+        'start_date' => '2026-10-01',
+        'end_date' => '2026-10-03',
+    ]);
+    $event->users()->attach($eventUser, ['access_role' => 'admin']);
+
+    $this->actingAs($eventUser)
+        ->from('http://kejurda-batas-merge-2026.localhost/admin/pertandingan/merge')
+        ->post('http://kejurda-batas-merge-2026.localhost/admin/pertandingan/merge/combine', [
+            'combined_name' => 'Nomor Gabungan Berlebih',
+            'source_category_ids' => collect(range(1, 51))->map(fn (): string => (string) Str::uuid())->all(),
+        ])
+        ->assertRedirect('http://kejurda-batas-merge-2026.localhost/admin/pertandingan/merge')
+        ->assertSessionHasErrors('source_category_ids');
 });

@@ -95,15 +95,15 @@ export default function ActionMenuDropdown({
     }, [open]);
 
     const themeTriggerStyles = {
-        dark: 'bg-[#1e1b18] hover:bg-[#2a2622] text-[#f7f4ef] border border-white/15 shadow-2xs hover:shadow-xs focus-visible:ring-amber-500/50',
+        dark: 'bg-[#18181b] hover:bg-[#27272a] text-white border border-slate-800 shadow-xs focus-visible:ring-slate-700',
         gold: 'bg-gradient-to-r from-[#d4a843] to-[#c39735] hover:from-[#c39735] hover:to-[#b08627] text-[#0f0d0b] font-bold border border-[#d4a843]/60 shadow-md focus-visible:ring-amber-600/50',
         glass: 'bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md shadow-2xs focus-visible:ring-white/50',
         light: 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs hover:shadow-xs focus-visible:ring-slate-400',
     };
 
     const sizeClasses = {
-        sm: 'px-3 py-1.5 rounded-lg text-xs font-semibold',
-        md: 'px-4 py-2.5 rounded-xl text-xs md:text-sm font-semibold',
+        sm: 'min-h-9 px-3.5 py-1.5 rounded-2xl text-xs font-semibold',
+        md: 'min-h-10 px-4.5 py-2 rounded-2xl text-xs font-semibold',
     };
 
     const dropdownContent = open && coords && typeof document !== 'undefined' ? (

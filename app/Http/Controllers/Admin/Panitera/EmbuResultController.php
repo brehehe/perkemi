@@ -15,6 +15,8 @@ use App\Services\Panitera\PaniteraCourtAccess;
 use App\Services\Panitera\PaniteraTimerState;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -25,18 +27,31 @@ class EmbuResultController extends Controller
         EventContext $eventContext,
         EmbuResultService $results,
         ChampionResultService $championsService,
+        PaniteraCourtAccess $courtAccess,
     ): Response {
+        $results->enableRequestCache();
+        $championsService->withEmbuResults($results);
+
         $event = $eventContext->eventFor($request);
-        $categories = $event->matchCategories()
+        $assignedCourtIds = $courtAccess->assignedCourtIds($request, $event);
+        $categoryQuery = fn () => $event->matchCategories()
             ->where('type', 'embu')
             ->where('is_active', true)
             ->whereHas('tournamentDrawing')
-            ->with('tournamentDrawing:id,event_match_category_id,bracket_type,status,participant_count')
-            ->get(['id', 'name', 'type', 'gender', 'order']);
-        $selectedCategoryId = $request->string('category')->toString() ?: $categories->first()?->id;
-        $category = $selectedCategoryId ? $categories->firstWhere('id', $selectedCategoryId) : null;
+            ->orderBy('order')
+            ->orderBy('name')
+            ->orderBy('id');
+        $columns = ['id', 'event_id', 'name', 'type', 'gender', 'order', 'scoring_locked_at'];
+        $requestedCategoryId = $request->string('category')->toString();
+        $category = $requestedCategoryId === '' || Str::isUuid($requestedCategoryId)
+            ? $categoryQuery()->when($requestedCategoryId !== '', fn ($query) => $query->whereKey($requestedCategoryId))->first($columns)
+            : null;
+        $canViewCategoryResults = $category !== null && $courtAccess->coversCategory($event, $category->id, $assignedCourtIds);
+        $recapCategory = $canViewCategoryResults ? $category : null;
+
         $focusMatchId = $request->string('match_id')->toString();
-        $focusMatchId = $category && $focusMatchId !== '' && TournamentMatch::query()
+        $canInputScore = $request->user()?->hasAnyRole(['Super Admin', 'Admin']) ?? false;
+        $focusMatchId = $canInputScore && $recapCategory && ! $category->scoring_locked_at && Str::isUuid($focusMatchId) && TournamentMatch::query()
             ->whereBelongsTo($event)
             ->where('event_match_category_id', $category->id)
             ->whereKey($focusMatchId)
@@ -44,43 +59,45 @@ class EmbuResultController extends Controller
                 ? $focusMatchId
                 : null;
 
-        $preliminaryRankings = $category
-            ? $results->preliminaryRankings($category)->map(fn ($rows) => $rows->values())->all()
-            : [];
-        $finalRankings = $category ? $results->finalRankings($category) : collect();
-
-        $champData = $category ? $championsService->categoryData($event, $category) : null;
-        $champions = $champData
-            ? $champData['current_champions']->values()
-            : collect();
+        $finalRankings = fn () => once(fn () => $recapCategory ? $results->finalRankings($recapCategory) : collect());
+        $generation = fn () => once(fn () => $recapCategory ? $championsService->generationData($recapCategory) : null);
 
         return Inertia::render('Admin/Panitera/EmbuResult', [
-            'activeEvent' => $event->only(['id', 'name', 'city', 'venue', 'start_date', 'end_date']),
-            'events' => $eventContext->accessibleEvents($request),
-            'courts' => $event->courts()->where('is_active', true)->get(['id', 'name', 'location']),
-            'categories' => $categories->map(fn (EventMatchCategory $item): array => [
-                'id' => $item->id,
-                'name' => $item->name,
-                'gender' => $item->gender,
-                'format' => $item->tournamentDrawing?->bracket_type,
-                'drawing_status' => $item->tournamentDrawing?->status,
-                'participant_count' => (int) $item->tournamentDrawing?->participant_count,
-            ])->values(),
+            'activeEvent' => $event->only(['id', 'name', 'city', 'venue', 'start_date', 'end_date', 'competition_mode']),
+            'courts' => fn () => $event->courts()->where('is_active', true)
+                ->when($assignedCourtIds !== null, fn ($query) => $query->whereIn('id', $assignedCourtIds))
+                ->get(['id', 'name', 'location']),
+            'categories' => fn () => $categoryQuery()
+                ->with('tournamentDrawing:id,event_match_category_id,bracket_type,status,participant_count')
+                ->get($columns)
+                ->map(fn (EventMatchCategory $item): array => [
+                    'id' => $item->id,
+                    'name' => $item->name,
+                    'is_locked' => (bool) $item->scoring_locked_at,
+                    'gender' => $item->gender,
+                    'format' => $item->tournamentDrawing?->bracket_type,
+                    'drawing_status' => $item->tournamentDrawing?->status,
+                    'participant_count' => (int) $item->tournamentDrawing?->participant_count,
+                ])->values(),
             'selectedCategory' => $category?->id,
+            'canViewCategoryResults' => $canViewCategoryResults,
+            'isCategoryLocked' => (bool) $category?->scoring_locked_at,
             'focusMatchId' => $focusMatchId,
-            'preliminaryRankings' => $preliminaryRankings,
-            'finalRankings' => $finalRankings,
-            'boundaryTies' => $category ? $results->boundaryTies($category) : collect(),
-            'activeTies' => $category ? $results->activeTies($category) : collect(),
-            'quotaPerPool' => $category ? $results->quotaPerPool($category) : null,
-            'hasTopFourTie' => $category ? $results->hasTopFourTie($finalRankings) : false,
-            'champions' => $champions,
-            'generationReady' => (bool) ($champData['generation']['ready'] ?? false),
-            'generationMessage' => (string) ($champData['generation']['message'] ?? ''),
-            'generationCandidates' => collect($champData['generation']['champions'] ?? [])->values(),
+            'preliminaryRankings' => fn () => $recapCategory
+                ? $results->preliminaryRankings($recapCategory)->map(fn ($rows) => $rows->values())->all()
+                : [],
+            'finalRankings' => fn () => $finalRankings(),
+            'boundaryTies' => fn () => $recapCategory ? $results->boundaryTies($recapCategory) : collect(),
+            'activeTies' => fn () => $recapCategory ? $results->activeTies($recapCategory) : collect(),
+            'quotaPerPool' => fn () => $recapCategory ? $results->quotaPerPool($recapCategory) : null,
+            'hasTopFourTie' => fn () => $recapCategory ? $results->hasTopFourTie($finalRankings()) : false,
+            'champions' => fn () => $recapCategory ? $championsService->currentChampions($event, $recapCategory) : collect(),
+            'generationReady' => fn () => (bool) ($generation()['ready'] ?? false),
+            'generationMessage' => fn () => (string) ($generation()['message'] ?? ''),
+            'generationCandidates' => fn () => collect($generation()['champions'] ?? [])->values(),
             'canManage' => $eventContext->canManage($request, $event),
-            'canInputScore' => $request->user()?->hasAnyRole(['Super Admin', 'Admin']) ?? false,
-            'canOverrideScore' => $request->user()?->hasAnyRole(['Super Admin', 'Admin']) ?? false,
+            'canInputScore' => $canInputScore,
+            'canOverrideScore' => $canInputScore,
         ]);
     }
 
@@ -96,6 +113,7 @@ class EmbuResultController extends Controller
         $eventContext->ensureCanManage($request, $event);
         abort_unless($tournamentMatch->event_id === $event->id && $tournamentMatch->matchCategory?->type === 'embu', 404);
         $courtAccess->ensureMatchIsAccessible($request, $event, $tournamentMatch);
+        $this->ensureCategoryIsUnlocked($tournamentMatch->matchCategory);
 
         $isFullAdmin = $request->user()?->hasAnyRole(['Super Admin', 'Admin']) ?? false;
         if (! $isFullAdmin && ! $request->boolean('return_to_match')) {
@@ -111,6 +129,7 @@ class EmbuResultController extends Controller
         if ($existingScore && ! $isFullAdmin) {
             abort(403, 'Hanya Super Admin dan Admin yang berwenang mengubah nilai yang sudah ada.');
         }
+        $tournamentMatch->loadMissing(['matchCategory.ageCategory']);
         $calculated = $calculator->calculate(
             $validated['judge_scores'],
             $validated['duration_seconds'] ?? null,
@@ -119,6 +138,8 @@ class EmbuResultController extends Controller
                 ? (float) $validated['penalty_override']
                 : null,
             (float) ($existingScore?->violation_penalty ?? 0),
+            event: $event,
+            minAge: $tournamentMatch->matchCategory?->ageCategory?->min_age,
         );
 
         EmbuScore::updateOrCreate(
@@ -201,29 +222,39 @@ class EmbuResultController extends Controller
         Request $request,
         EventMatchCategory $matchCategory,
         EventContext $eventContext,
+        PaniteraCourtAccess $courtAccess,
         EmbuResultService $results,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
         $eventContext->ensureCanManage($request, $event);
         abort_unless($matchCategory->event_id === $event->id && $matchCategory->type === 'embu', 404);
+        $courtAccess->ensureCategoryIsAccessible($request, $event, $matchCategory->id);
 
-        $updated = $results->advanceFinalists($matchCategory);
+        $validated = $request->validate(['pool' => ['nullable', 'string', 'max:10']]);
+        if ($event->isFestivalMode()) {
+            throw ValidationException::withMessages(['category' => 'Hasil Embu Festival diselesaikan pada pool masing-masing.']);
+        }
+
+        $updated = $results->advanceFinalists($matchCategory, $validated['pool'] ?? null);
 
         return back()->with('success', $updated > 0
-            ? "{$updated} slot finalis berhasil diisi dari hasil penyisihan."
-            : 'Kategori ini memakai final langsung; peserta final sudah tersedia.');
+            ? "{$updated} finalis berhasil disimpan ke Pool Final."
+            : 'Tidak ada slot finalis tambahan yang perlu diisi.');
     }
 
     public function confirmChampions(
         Request $request,
         EventMatchCategory $matchCategory,
         EventContext $eventContext,
+        PaniteraCourtAccess $courtAccess,
         EmbuResultService $results,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
         $eventContext->ensureCanManage($request, $event);
         abort_unless($matchCategory->event_id === $event->id && $matchCategory->type === 'embu', 404);
+        $courtAccess->ensureCategoryIsAccessible($request, $event, $matchCategory->id);
 
+        $this->ensureCategoryIsUnlocked($matchCategory);
         $results->confirmChampions($event, $matchCategory);
 
         return back()->with('success', 'Juara Embu berhasil dikunci: emas, perak, dan dua perunggu bersama.');
@@ -233,13 +264,16 @@ class EmbuResultController extends Controller
         Request $request,
         TournamentMatch $tournamentMatch,
         EventContext $eventContext,
+        PaniteraCourtAccess $courtAccess,
         EmbuResultService $results,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
         $eventContext->ensureCanManage($request, $event);
         abort_unless($tournamentMatch->event_id === $event->id && $tournamentMatch->matchCategory?->type === 'embu', 404);
+        $courtAccess->ensureCategoryIsAccessible($request, $event, $tournamentMatch->event_match_category_id);
 
         $tiedMatchId = $request->string('tied_match_id')->toString();
+        $this->ensureCategoryIsUnlocked($tournamentMatch->matchCategory);
         $tiedMatch = $tiedMatchId ? TournamentMatch::find($tiedMatchId) : null;
 
         $results->setManualTiebreakWinner($tournamentMatch, $tiedMatch);
@@ -251,16 +285,19 @@ class EmbuResultController extends Controller
         Request $request,
         EventMatchCategory $matchCategory,
         EventContext $eventContext,
+        PaniteraCourtAccess $courtAccess,
         EmbuResultService $results,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
         $eventContext->ensureCanManage($request, $event);
         abort_unless($matchCategory->event_id === $event->id && $matchCategory->type === 'embu', 404);
+        $courtAccess->ensureCategoryIsAccessible($request, $event, $matchCategory->id);
 
         $request->validate([
             'ranks' => ['required', 'array', 'min:1'],
         ]);
 
+        $this->ensureCategoryIsUnlocked($matchCategory);
         $results->resolveTiebreakRanks($matchCategory, $request->input('ranks'));
 
         return back()->with('success', 'Keputusan penetapan urutan tie-break berhasil disimpan.');
@@ -270,11 +307,13 @@ class EmbuResultController extends Controller
         Request $request,
         EventMatchCategory $matchCategory,
         EventContext $eventContext,
+        PaniteraCourtAccess $courtAccess,
         EmbuResultService $results,
     ): RedirectResponse {
         $event = $eventContext->eventFor($request);
         $eventContext->ensureCanManage($request, $event);
         abort_unless($matchCategory->event_id === $event->id && $matchCategory->type === 'embu', 404);
+        $courtAccess->ensureCategoryIsAccessible($request, $event, $matchCategory->id);
 
         $validated = $request->validate([
             'match_ids' => ['required', 'array', 'min:2'],
@@ -283,6 +322,7 @@ class EmbuResultController extends Controller
         ]);
 
         $action = $validated['action'] ?? 'request';
+        $this->ensureCategoryIsUnlocked($matchCategory);
         $results->setTiebreakRequested($matchCategory, $validated['match_ids'], $action === 'request');
 
         $msg = $action === 'request'
@@ -290,5 +330,12 @@ class EmbuResultController extends Controller
             : 'Permintaan tie-break ke Wasit Utama telah dibatalkan.';
 
         return back()->with('success', $msg);
+    }
+
+    private function ensureCategoryIsUnlocked(EventMatchCategory $category): void
+    {
+        if ($category->scoring_locked_at) {
+            throw ValidationException::withMessages(['category' => 'Buka kunci nomor pertandingan sebelum melanjutkan.']);
+        }
     }
 }

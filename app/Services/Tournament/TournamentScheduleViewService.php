@@ -4,11 +4,20 @@ namespace App\Services\Tournament;
 
 use App\Models\Event;
 use App\Models\TournamentMatch;
+use App\Services\TournamentScheduleGenerator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class TournamentScheduleViewService
 {
+    private const UNSCHEDULED_PREVIEW_LIMIT = 50;
+
+    public function __construct(
+        private TournamentScheduleConflictDetector $conflictDetector,
+        private TournamentScheduleGenerator $generator,
+    ) {}
+
     /**
      * Build the view dataset for the Tournament Schedule board.
      *
@@ -41,24 +50,14 @@ class TournamentScheduleViewService
                     'date' => $session->date?->format('Y-m-d'),
                     'date_formatted' => $session->date?->translatedFormat('d F Y'),
                     'start_time' => $session->date?->format('H:i'),
-                    'end_time' => $session->end_time?->format('H:i'),
+                    'end_time' => ($session->end_time ?? $session->date?->copy()->addHours(4))?->format('H:i'),
+                    'end_date' => ($session->end_time ?? $session->date?->copy()->addHours(4))?->format('Y-m-d'),
                     'order' => (int) $session->order,
                 ])->values()
             : collect();
 
         $breaks = $activeEvent instanceof Event
-            ? $activeEvent->rundowns()
-                ->where('is_match_session', false)
-                ->where(function ($sub): void {
-                    $sub->whereRaw('LOWER(type) LIKE ?', ['%istirahat%'])
-                        ->orWhereRaw('LOWER(type) LIKE ?', ['%ishoma%'])
-                        ->orWhereRaw('LOWER(name) LIKE ?', ['%ishoma%'])
-                        ->orWhereRaw('LOWER(name) LIKE ?', ['%istirahat%'])
-                        ->orWhereRaw('LOWER(name) LIKE ?', ['%break%']);
-                })
-                ->orderBy('date')
-                ->orderBy('order')
-                ->get()
+            ? $this->generator->getEventBreaks($activeEvent)
                 ->map(fn ($r) => [
                     'id' => $r->id,
                     'name' => $r->name,
@@ -66,7 +65,8 @@ class TournamentScheduleViewService
                     'date' => $r->date?->format('Y-m-d'),
                     'date_formatted' => $r->date?->translatedFormat('d F Y'),
                     'start_time' => $r->date?->format('H:i'),
-                    'end_time' => $r->end_time?->format('H:i'),
+                    'end_time' => ($r->end_time ?? $r->date?->copy()->addHour())?->format('H:i'),
+                    'end_date' => ($r->end_time ?? $r->date?->copy()->addHour())?->format('Y-m-d'),
                     'duration_minutes' => ($r->date && $r->end_time) ? (int) $r->date->diffInMinutes($r->end_time) : null,
                     'order' => (int) $r->order,
                     'description' => $r->description,
@@ -105,29 +105,54 @@ class TournamentScheduleViewService
             return $session;
         });
 
-        $scheduledMatches = $activeEvent instanceof Event
-            ? $activeEvent->tournamentMatches()
-                ->where('is_bye', false)
-                ->whereNotNull('scheduled_start_at')
-                ->with([
-                    'matchCategory:id,name,type,order',
-                    'court:id,name,order',
-                    'rundown:id,name',
-                    'redEntry.athlete.contingent:id,name',
-                    'blueEntry.athlete.contingent:id,name',
-                    'participantEntry.athlete.contingent:id,name',
-                ])
-                ->orderBy('scheduled_start_at')
-                ->orderBy('match_sequence')
-                ->get()
-            : collect();
+        return [
+            'activeEvent' => $activeEvent?->only(['id', 'name', 'venue', 'city', 'start_date', 'end_date', 'status', 'is_active']),
+            'events' => $accessibleEvents,
+            'courts' => $courts,
+            'sessions' => $sessions,
+            'breaks' => $breaks,
+            'settings' => $activeEvent ? [
+                'match_duration_minutes' => (int) $activeEvent->match_duration_minutes,
+                'minimum_rest_minutes' => (int) $activeEvent->minimum_rest_minutes,
+            ] : null,
+            'canManageSchedule' => $canManageSchedule,
+        ];
+    }
 
-        $detector = app(TournamentScheduleConflictDetector::class);
-        $analysis = $detector->detectAndAnnotate($scheduledMatches);
+    /** @return array<string, mixed> */
+    public function buildBoardData(Event $activeEvent): array
+    {
+        $scheduledMatches = $activeEvent->tournamentMatches()
+            ->where('is_bye', false)
+            ->whereNotNull('scheduled_start_at')
+            ->with([
+                'matchCategory:id,name,type,order',
+                'court:id,name,order',
+                'rundown:id,name',
+                'redEntry.athlete.contingent:id,name',
+                'blueEntry.athlete.contingent:id,name',
+                'participantEntry.athlete.contingent:id,name',
+            ])
+            ->orderBy('scheduled_start_at')
+            ->orderBy('match_sequence')
+            ->get();
+
+        $analysis = $this->conflictDetector->detectAndAnnotate($scheduledMatches);
         $matches = $analysis['matches'];
         $conflictSummary = $analysis['summary'];
 
-        $unscheduledMatchesList = $activeEvent?->tournamentMatches()
+        $unscheduledCountsByCategory = DB::table('tournament_matches')
+            ->where('event_id', $activeEvent->id)
+            ->whereNull('deleted_at')
+            ->where('is_bye', false)
+            ->whereNull('scheduled_start_at')
+            ->groupBy('event_match_category_id')
+            ->select('event_match_category_id', DB::raw('count(*) as count'))
+            ->pluck('count', 'event_match_category_id');
+
+        $totalUnscheduledCount = (int) $unscheduledCountsByCategory->sum();
+
+        $unscheduledMatchesList = $activeEvent->tournamentMatches()
             ->where('is_bye', false)
             ->whereNull('scheduled_start_at')
             ->with([
@@ -137,6 +162,7 @@ class TournamentScheduleViewService
                 'participantEntry.athlete.contingent:id,name',
             ])
             ->orderBy('match_sequence')
+            ->limit(self::UNSCHEDULED_PREVIEW_LIMIT)
             ->get()
             ->map(function (TournamentMatch $match): array {
                 $meta = is_array($match->metadata) ? $match->metadata : [];
@@ -164,66 +190,89 @@ class TournamentScheduleViewService
                     'category_type' => $match->matchCategory?->type,
                     'round_label' => $match->round_label,
                     'sequence' => $match->match_sequence,
+                    'status' => $match->status,
+                    'is_schedule_locked' => $match->isScheduleLocked(),
                     'participant' => $match->participant_label
                         ?: implode(' vs ', array_filter([$match->red_label, $match->blue_label])),
                     'contingent_name' => $contingent,
                     'athlete_names' => $athletes,
                     'athlete_name' => ! empty($athletes) ? implode(' & ', $athletes) : null,
                 ];
-            })->values() ?? collect();
+            })->values();
 
-        $drawingsPublished = $activeEvent?->tournamentDrawings()
+        $drawingsPublished = $activeEvent->tournamentDrawings()
             ->whereIn('status', ['published', 'in_progress', 'completed'])
-            ->exists() ?? false;
+            ->exists();
 
-        $categories = $activeEvent instanceof Event
-            ? $activeEvent->matchCategories()
-                ->where('is_active', true)
-                ->orderBy('order')
-                ->get(['id', 'name', 'type', 'order'])
-                ->map(function ($cat) use ($scheduledMatches, $unscheduledMatchesList) {
-                    $catMatches = $scheduledMatches->where('event_match_category_id', $cat->id);
-                    $unschedCount = $unscheduledMatchesList->where('category_id', $cat->id)->count();
-                    $courtNames = $catMatches->pluck('court.name')->filter()->unique()->values()->all();
+        $activeCourtCount = $activeEvent->courts()
+            ->where('is_active', true)
+            ->count();
 
-                    return [
-                        'id' => $cat->id,
-                        'name' => $cat->name,
-                        'type' => $cat->type,
-                        'scheduled_count' => $catMatches->count(),
-                        'unscheduled_count' => $unschedCount,
-                        'total_count' => $catMatches->count() + $unschedCount,
-                        'courts' => $courtNames,
-                        'primary_court_id' => $catMatches->first()?->event_court_id,
-                    ];
-                })
-                ->filter(fn ($cat) => $cat['total_count'] > 0)
-                ->values()
-            : collect();
+        $scheduledMatchesByCategory = $scheduledMatches->groupBy('event_match_category_id');
+
+        $categories = $activeEvent->matchCategories()
+            ->where('is_active', true)
+            ->orderBy('order')
+            ->get(['id', 'name', 'type', 'order'])
+            ->map(function ($cat) use ($scheduledMatchesByCategory, $unscheduledCountsByCategory) {
+                $catMatches = $scheduledMatchesByCategory->get($cat->id, collect());
+                $unschedCount = (int) ($unscheduledCountsByCategory[$cat->id] ?? 0);
+                $schedCount = $catMatches->count();
+                $courtNames = $catMatches->pluck('court.name')->filter()->unique()->values()->all();
+
+                return [
+                    'id' => $cat->id,
+                    'name' => $cat->name,
+                    'type' => $cat->type,
+                    'scheduled_count' => $schedCount,
+                    'unscheduled_count' => $unschedCount,
+                    'total_count' => $schedCount + $unschedCount,
+                    'courts' => $courtNames,
+                    'primary_court_id' => $catMatches->first()?->event_court_id,
+                ];
+            })
+            ->filter(fn ($cat) => $cat['total_count'] > 0)
+            ->values();
 
         return [
-            'activeEvent' => $activeEvent?->only(['id', 'name', 'venue', 'city', 'start_date', 'end_date', 'status', 'is_active']),
-            'events' => $accessibleEvents,
-            'courts' => $courts,
-            'sessions' => $sessions,
-            'breaks' => $breaks,
             'categories' => $categories,
             'matches' => $matches,
             'unscheduledMatches' => $unscheduledMatchesList,
             'conflictSummary' => $conflictSummary,
-            'settings' => $activeEvent ? [
-                'match_duration_minutes' => (int) $activeEvent->match_duration_minutes,
-                'minimum_rest_minutes' => (int) $activeEvent->minimum_rest_minutes,
-            ] : null,
             'summary' => [
                 'scheduled_matches' => $matches->count(),
-                'unscheduled_matches' => $unscheduledMatchesList->count(),
+                'unscheduled_matches' => $totalUnscheduledCount,
                 'categories' => $scheduledMatches->pluck('event_match_category_id')->unique()->count(),
-                'courts' => $courts->count(),
+                'courts' => $activeCourtCount,
             ],
+            'totalUnscheduledMatches' => $totalUnscheduledCount,
             'drawingsPublished' => $drawingsPublished,
             'scheduleIsLocked' => false,
-            'canManageSchedule' => $canManageSchedule,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function emptyBoardData(): array
+    {
+        return [
+            'categories' => collect(),
+            'matches' => collect(),
+            'unscheduledMatches' => collect(),
+            'conflictSummary' => [
+                'total_scheduled' => 0,
+                'exact_clashes_count' => 0,
+                'tight_clashes_count' => 0,
+                'has_clashes' => false,
+            ],
+            'summary' => [
+                'scheduled_matches' => 0,
+                'unscheduled_matches' => 0,
+                'categories' => 0,
+                'courts' => 0,
+            ],
+            'totalUnscheduledMatches' => 0,
+            'drawingsPublished' => false,
+            'scheduleIsLocked' => false,
         ];
     }
 }

@@ -7,7 +7,6 @@ use App\Models\EmbuScore;
 use App\Models\Event;
 use App\Models\EventCourt;
 use App\Models\EventCourtAssignment;
-use App\Models\EventMatchCategory;
 use App\Models\RefereeAttendance;
 use App\Models\TournamentMatch;
 use App\Services\Panitera\EmbuResultService;
@@ -16,6 +15,8 @@ use App\Services\Panitera\PaniteraTimerState;
 use App\Services\Panitera\RandoriScoreCalculator;
 use App\Services\Panitera\RandoriScoreDraftStore;
 use App\Services\Var\VarReviewService;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Str;
 
 class CourtMonitorDataService
 {
@@ -32,14 +33,8 @@ class CourtMonitorDataService
     {
         $relations = [
             'matchCategory:id,name,type',
-            'embuScores',
-            'embuJudgeScores.referee:id,name,region,dan_grade',
-            'randoriScore',
             'activeVarReview',
-            'redEntry.athlete:id,contingent_id,name,profile_photo_path',
-            'redEntry.athlete.contingent:id,name',
-            'blueEntry.athlete:id,contingent_id,name,profile_photo_path',
-            'blueEntry.athlete.contingent:id,name',
+            ...$this->cornerRelations(),
         ];
         $baseQuery = fn () => TournamentMatch::query()
             ->whereBelongsTo($event)
@@ -47,27 +42,38 @@ class CourtMonitorDataService
             ->where('is_bye', false);
 
         $targetMatch = null;
-        if ($targetMatchId) {
+        if ($targetMatchId && Str::isUuid($targetMatchId)) {
             $targetMatch = TournamentMatch::query()
                 ->whereBelongsTo($event)
                 ->whereBelongsTo($court, 'court')
                 ->whereKey($targetMatchId)
-                ->with($relations)
                 ->first();
         }
 
         $activeMatch = $targetMatch ?? $baseQuery()
             ->whereIn('status', ['ready', 'in_progress'])
-            ->with($relations)
             ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
             ->orderByDesc('called_at')
+            ->orderBy('match_sequence')
+            ->orderBy('id')
             ->first();
 
         $lastCompletedMatch = $baseQuery()
             ->where('status', 'completed')
-            ->with($relations)
             ->latest('updated_at')
+            ->orderByDesc('id')
             ->first();
+
+        if ($activeMatch && $lastCompletedMatch?->is($activeMatch)) {
+            $lastCompletedMatch = $activeMatch;
+        }
+        $snapshotMatches = (new Collection(array_filter([$activeMatch, $lastCompletedMatch])))->unique('id');
+        $snapshotMatches->load($relations);
+        $snapshotMatches->each(fn (TournamentMatch $match) => $match->setRelation('event', $event)->setRelation('court', $court));
+        $snapshotMatches->filter(fn (TournamentMatch $match) => $match->matchCategory?->type === 'embu')
+            ->load(['embuScores', 'embuJudgeScores.referee:id,name']);
+        $snapshotMatches->filter(fn (TournamentMatch $match) => $match->matchCategory?->type === 'randori')
+            ->load('randoriScore');
 
         $queue = $baseQuery()
             ->when($activeMatch, fn ($query) => $query->whereKeyNot($activeMatch->id))
@@ -76,8 +82,9 @@ class CourtMonitorDataService
             ->orderByRaw('scheduled_start_at IS NULL')
             ->orderBy('scheduled_start_at')
             ->orderBy('match_sequence')
+            ->orderBy('id')
             ->limit(10)
-            ->get()
+            ->get(['id', 'event_match_category_id', 'round_label', 'match_sequence', 'scheduled_start_at', 'metadata'])
             ->reject(fn (TournamentMatch $match): bool => (bool) ($match->metadata['placeholder'] ?? false))
             ->take(3)
             ->map(fn (TournamentMatch $match): array => $this->queueMatchData($match))
@@ -88,20 +95,16 @@ class CourtMonitorDataService
         $categoryRecap = $this->categoryRecapData($event, $court, $activeMatch, $lastCompletedMatch);
         $activeCategoryId = $categoryRecap['id'] ?? null;
 
-        $categoriesOnCourt = TournamentMatch::query()
-            ->select(['id', 'event_match_category_id', 'status'])
-            ->whereBelongsTo($event)
-            ->whereBelongsTo($court, 'court')
-            ->where('is_bye', false)
-            ->with('matchCategory:id,name,type,gender,scoring_locked_at')
-            ->get()
-            ->filter(fn (TournamentMatch $m) => $m->matchCategory !== null)
+        $courtCounts = $baseQuery()
+            ->select('event_match_category_id')
+            ->selectRaw('count(*) as total_matches, sum(case when status = ? then 1 else 0 end) as completed_matches', ['completed'])
             ->groupBy('event_match_category_id')
-            ->map(function ($catMatches) use ($activeCategoryId): array {
-                $first = $catMatches->first();
-                $cat = $first->matchCategory;
-                $total = $catMatches->count();
-                $completed = $catMatches->where('status', 'completed')->count();
+            ->with('matchCategory:id,name,type,gender,scoring_locked_at')
+            ->get();
+        $categoriesOnCourt = $courtCounts
+            ->filter(fn (TournamentMatch $m) => $m->matchCategory !== null)
+            ->map(function (TournamentMatch $counts) use ($activeCategoryId): array {
+                $cat = $counts->matchCategory;
 
                 return [
                     'id' => $cat?->id,
@@ -109,8 +112,8 @@ class CourtMonitorDataService
                     'type' => $cat?->type,
                     'gender' => $cat?->gender,
                     'is_locked' => (bool) $cat?->scoring_locked_at,
-                    'total_matches' => $total,
-                    'completed_matches' => $completed,
+                    'total_matches' => (int) $counts->total_matches,
+                    'completed_matches' => (int) $counts->completed_matches,
                     'is_active' => $cat?->id === $activeCategoryId,
                 ];
             })
@@ -118,29 +121,46 @@ class CourtMonitorDataService
             ->all();
 
         $embuTies = [];
-        if ($activeCategoryId) {
-            $activeCat = EventMatchCategory::find($activeCategoryId);
-            if ($activeCat && $activeCat->type === 'embu') {
+        if (($categoryRecap['type'] ?? null) === 'embu') {
+            $activeCat = $event->matchCategories()->find($activeCategoryId);
+            if ($activeCat) {
                 $embuTies = app(EmbuResultService::class)->activeTies($activeCat)->all();
             }
         }
+
+        $activeData = $activeMatch ? $this->matchData($event, $activeMatch) : null;
 
         return [
             'server_now' => $serverNow->toIso8601String(),
             'server_now_ms' => $serverNow->getTimestampMs(),
             'court_status' => $court->is_active ? 'active' : 'inactive',
             'is_var_enabled' => (bool) $court->is_var_enabled,
-            'active_match' => $activeMatch ? $this->matchData($event, $activeMatch) : null,
-            'last_result' => $lastCompletedMatch ? $this->matchData($event, $lastCompletedMatch) : null,
+            'active_match' => $activeData,
+            'last_result' => $lastCompletedMatch === $activeMatch
+                ? $activeData
+                : ($lastCompletedMatch ? $this->matchData($event, $lastCompletedMatch) : null),
             'queue' => $queue,
             'staff' => $this->staffData($event, $court),
             'progress' => [
-                'total' => $baseQuery()->count(),
-                'completed' => $baseQuery()->where('status', 'completed')->count(),
+                'total' => (int) $courtCounts->sum('total_matches'),
+                'completed' => (int) $courtCounts->sum('completed_matches'),
             ],
             'category_recap' => $categoryRecap,
             'categories_on_court' => $categoriesOnCourt,
             'embu_ties' => $embuTies,
+        ];
+    }
+
+    /** @return list<string> */
+    private function cornerRelations(): array
+    {
+        return [
+            'redEntry:id,athlete_id',
+            'redEntry.athlete:id,contingent_id,name,profile_photo_path',
+            'redEntry.athlete.contingent:id,name',
+            'blueEntry:id,athlete_id',
+            'blueEntry.athlete:id,contingent_id,name,profile_photo_path',
+            'blueEntry.athlete.contingent:id,name',
         ];
     }
 
@@ -162,8 +182,9 @@ class CourtMonitorDataService
                 ->orderByRaw('scheduled_start_at IS NULL')
                 ->orderBy('scheduled_start_at')
                 ->orderBy('match_sequence')
-                ->first();
-            $activeCategoryId = $firstCourtMatch?->event_match_category_id;
+                ->orderBy('id')
+                ->value('event_match_category_id');
+            $activeCategoryId = $firstCourtMatch;
         }
 
         if (! $activeCategoryId) {
@@ -171,7 +192,7 @@ class CourtMonitorDataService
         }
 
         $category = $event->matchCategories()
-            ->with('tournamentDrawing:id,event_match_category_id,bracket_type,status')
+            ->with(['tournamentDrawing:id,event_match_category_id,bracket_type,status', 'ageCategory:id,min_age'])
             ->where('id', $activeCategoryId)
             ->first();
 
@@ -180,17 +201,13 @@ class CourtMonitorDataService
         }
 
         if ($category->type === 'randori') {
-            app(TournamentDrawingGenerator::class)->syncCategoryByes($category);
             $matches = TournamentMatch::query()
                 ->whereBelongsTo($event)
                 ->where('event_match_category_id', $category->id)
                 ->with([
                     'randoriScore',
                     'court:id,name',
-                    'redEntry.athlete:id,contingent_id,name,profile_photo_path',
-                    'redEntry.athlete.contingent:id,name',
-                    'blueEntry.athlete:id,contingent_id,name,profile_photo_path',
-                    'blueEntry.athlete.contingent:id,name',
+                    ...$this->cornerRelations(),
                 ])
                 ->orderBy('match_sequence')
                 ->get();
@@ -199,29 +216,21 @@ class CourtMonitorDataService
                 ->whereBelongsTo($event)
                 ->where('event_match_category_id', $category->id)
                 ->where('is_bye', false)
-                ->whereBelongsTo($court, 'court')
                 ->with([
                     'embuScores',
                     'embuJudgeScores.referee:id,name',
                     'court:id,name',
+                    ...$this->cornerRelations(),
                 ])
                 ->orderBy('match_sequence');
 
-            $matches = $matchesQuery->get();
+            $matches = (clone $matchesQuery)->whereBelongsTo($court, 'court')->get();
 
             if ($matches->isEmpty()) {
-                $matches = TournamentMatch::query()
-                    ->whereBelongsTo($event)
-                    ->where('event_match_category_id', $category->id)
-                    ->where('is_bye', false)
-                    ->with([
-                        'embuScores',
-                        'embuJudgeScores.referee:id,name',
-                        'court:id,name',
-                    ])
-                    ->orderBy('match_sequence')
-                    ->get();
+                $matches = $matchesQuery->get();
             }
+
+            $matches->each(fn (TournamentMatch $match) => $match->setRelation('matchCategory', $category));
         }
 
         $totalMatches = $matches->count();
@@ -253,13 +262,13 @@ class CourtMonitorDataService
 
         $matchRows = $matches->map(function (TournamentMatch $match) use ($event, $category, $activeMatch, $ranksByMatchId): array {
             $embuScore = $category->type === 'embu' ? $match->embuScores->first() : null;
-            $randoriScore = $match->randoriScore;
+            $randoriScore = $category->type === 'randori' ? $match->randoriScore : null;
             $isActive = $activeMatch && $match->id === $activeMatch->id;
             $athletes = [];
 
             $embuResult = null;
             if ($category->type === 'embu') {
-                $participantData = $this->participantDetails->forMatch($event, $match);
+                $participantData = $this->participantDetails->forMatch($event, $match, includeTechniques: false);
                 $athletes = collect($participantData['athletes'] ?? [])->pluck('name')->all();
 
                 $judgeScores = $match->relationLoaded('embuJudgeScores')
@@ -311,6 +320,8 @@ class CourtMonitorDataService
                             $liveJudgeScoreValues,
                             $embuScore?->duration_seconds,
                             (string) $category->name,
+                            event: $event,
+                            minAge: $category->ageCategory?->min_age,
                         );
                         $finalScore = (float) $tentative['final_score'];
                     }
@@ -414,11 +425,14 @@ class CourtMonitorDataService
     /** @return array<string, mixed> */
     public function matchData(Event $event, TournamentMatch $match): array
     {
-        $embuScore = $match->relationLoaded('embuScores')
-            ? ($match->embuScores->firstWhere('tiebreak_round', 0) ?? $match->embuScores->first())
-            : $match->embuScores()->where('tiebreak_round', 0)->first();
-        $randoriScore = $match->randoriScore;
         $type = $match->matchCategory?->type;
+        $embuScore = null;
+        if ($type === 'embu') {
+            $embuScore = $match->relationLoaded('embuScores')
+                ? ($match->embuScores->firstWhere('tiebreak_round', 0) ?? $match->embuScores->first())
+                : $match->embuScores()->where('tiebreak_round', 0)->first();
+        }
+        $randoriScore = $type === 'randori' ? $match->randoriScore : null;
 
         $isResultSaved = $type === 'embu'
             ? ($embuScore !== null && $embuScore->status === 'verified')
@@ -613,10 +627,13 @@ class CourtMonitorDataService
             return null;
         }
 
+        $match->loadMissing(['event', 'matchCategory.ageCategory']);
         $calc = $this->calculator->calculate(
             $totals,
             null,
             (string) $match->matchCategory?->name,
+            event: $match->event,
+            minAge: $match->matchCategory?->ageCategory?->min_age,
         );
 
         return [
@@ -639,21 +656,6 @@ class CourtMonitorDataService
     /** @return array<int, array<string, mixed>> */
     public function staffData(Event $event, EventCourt $court): array
     {
-        $event->loadMissing([
-            'referees:id,name,profile_photo_path,certification_level,dan_grade,region',
-        ]);
-        $court->loadMissing('assignments');
-        $eventPresentRefereeIds = RefereeAttendance::query()
-            ->whereBelongsTo($event)
-            ->whereDate('attendance_date', now()->toDateString())
-            ->where('is_present', true)
-            ->pluck('referee_id');
-        $presentRefereeIds = $court->refereeAttendances()
-            ->whereDate('attendance_date', now()->toDateString())
-            ->whereIn('referee_id', $eventPresentRefereeIds)
-            ->pluck('referee_id');
-        $referees = $event->referees->keyBy('id');
-
         $activeRoles = [
             RefereeCourtRole::Chief->value,
             RefereeCourtRole::RegionalOne->value,
@@ -662,12 +664,35 @@ class CourtMonitorDataService
             RefereeCourtRole::AssistantTwo->value,
         ];
 
-        return $court->assignments
+        $assignments = $court->assignments()
             ->where('staff_type', 'referee')
-            ->filter(fn (EventCourtAssignment $assignment): bool => in_array($assignment->role, $activeRoles, true))
+            ->whereIn('role', $activeRoles)
+            ->get(['id', 'staff_id', 'role'])
             ->sortBy(fn (EventCourtAssignment $assignment): int => RefereeCourtRole::tryFrom($assignment->role)?->judgeNumber() ?? 99)
-            ->values()
-            ->take(5)
+            ->take(5);
+
+        if ($assignments->isEmpty()) {
+            return [];
+        }
+
+        $assignedIds = $assignments->pluck('staff_id');
+        $date = now()->toDateString();
+        $eventPresentReferees = RefereeAttendance::query()
+            ->whereBelongsTo($event)
+            ->whereDate('attendance_date', $date)
+            ->where('is_present', true)
+            ->select('referee_id');
+        $presentRefereeIds = $court->refereeAttendances()
+            ->where('event_id', $event->id)
+            ->whereDate('attendance_date', $date)
+            ->whereIn('referee_id', $assignedIds)
+            ->whereIn('referee_id', $eventPresentReferees)
+            ->pluck('referee_id');
+        $referees = $event->referees()->whereKey($assignedIds)
+            ->get(['referees.id', 'name', 'profile_photo_path', 'certification_level', 'dan_grade', 'region'])
+            ->keyBy('id');
+
+        return $assignments
             ->map(function (EventCourtAssignment $assignment) use ($presentRefereeIds, $referees): array {
                 $referee = $referees->get($assignment->staff_id);
                 $role = RefereeCourtRole::tryFrom($assignment->role);

@@ -19,9 +19,10 @@ class WeightClassController extends Controller
         $likeOperator = config('database.default') === 'pgsql' ? 'ilike' : 'like';
 
         $weightClasses = WeightClass::query()
-            ->when($search, fn ($query) => $query->where('name', $likeOperator, "%{$search}%"))
+            ->when($search !== '', fn ($query) => $query->where('name', $likeOperator, "%{$search}%"))
             ->orderBy('order')
             ->orderBy('name')
+            ->orderBy('id')
             ->paginate(15)
             ->withQueryString();
 

@@ -24,7 +24,7 @@ class StoreCombinedEventMatchCategoryMergeRequest extends FormRequest
     {
         return [
             'combined_name' => ['required', 'string', 'max:255'],
-            'source_category_ids' => ['required', 'array', 'min:2'],
+            'source_category_ids' => ['required', 'array', 'min:2', 'max:50'],
             'source_category_ids.*' => ['required', 'uuid', 'distinct'],
         ];
     }

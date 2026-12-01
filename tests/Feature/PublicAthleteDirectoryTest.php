@@ -106,7 +106,10 @@ test('public athlete directory exposes history and titles without exposing nik',
             ->has('athletes.data', 1)
             ->where('athletes.data.0.name', 'Kenshi Berprestasi')
             ->where('athletes.data.0.gold_count', 1)
+            ->where('athletes.data.0.participation_count', 1)
             ->missing('athletes.data.0.nik')
+            ->missing('athletes.data.0.history')
+            ->missing('athletes.data.0.yearly_statistics')
             ->has('topChampions', 1));
 
     $this->get('/athelete/'.$athlete->id)

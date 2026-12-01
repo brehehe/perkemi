@@ -6,6 +6,8 @@ import {
     createServerClock,
     displayedTimerSeconds,
     hasTimerStateConflict,
+    monitorMatchForTimer,
+    shouldShowRunningTimer,
     timerSynchronizationPollDelay,
 } from './timerSynchronization.js';
 
@@ -161,9 +163,47 @@ test('returning from device sleep discards the pre-sleep clock calibration', () 
 
 test('timer fallback polling stays responsive without refreshing idle connected screens every second', () => {
     assert.equal(timerSynchronizationPollDelay({ connected: true, synchronized: false, timerStatus: 'stopped' }), 300);
-    assert.equal(timerSynchronizationPollDelay({ connected: true, synchronized: true, timerStatus: 'running' }), 2000);
+    assert.equal(timerSynchronizationPollDelay({ connected: true, synchronized: true, timerStatus: 'running' }), 1500);
     assert.equal(timerSynchronizationPollDelay({ connected: true, synchronized: true, timerStatus: 'paused' }), 5000);
-    assert.equal(timerSynchronizationPollDelay({ connected: false, synchronized: true, timerStatus: 'running' }), 1000);
-    assert.equal(timerSynchronizationPollDelay({ connected: false, synchronized: true, timerStatus: 'paused' }), 2000);
+    assert.equal(timerSynchronizationPollDelay({ connected: false, synchronized: true, timerStatus: 'running' }), 500);
+    assert.equal(timerSynchronizationPollDelay({ connected: false, synchronized: true, timerStatus: 'paused' }), 1000);
     assert.equal(timerSynchronizationPollDelay({ connected: false, synchronized: true, timerStatus: 'running', visible: false }), 30000);
+});
+
+test('the court uses the stop time from the timer feed even when the details still say running', () => {
+    const staleMatch = { id: 'match', category_name: 'Randori', timer: running };
+    const stopped = { ...running, status: 'stopped', elapsed_ms: 36789, version: 3 };
+    const official = { match_id: 'match', match_status: 'completed', timer: stopped };
+    const match = monitorMatchForTimer({ active_match: staleMatch }, official);
+    assert.equal(match.timer, stopped);
+    assert.equal(displayedTimerSeconds(match.timer, calculateElapsedMilliseconds(match.timer)), 84);
+    assert.equal(monitorMatchForTimer({ active_match: staleMatch }, { ...official, match_id: 'next' }).category_name, undefined);
+    assert.equal(monitorMatchForTimer({ active_match: staleMatch }, { match_id: null, timer: null }), null);
+});
+
+test('a running monitor stops presenting an estimate after its last confirmation becomes stale', () => {
+    assert.equal(shouldShowRunningTimer(running, null, 250), false);
+    assert.equal(shouldShowRunningTimer(running, 1000, 3499), true);
+    assert.equal(shouldShowRunningTimer(running, 1000, 3500), false);
+    assert.equal(shouldShowRunningTimer({ ...running, status: 'paused' }, null, 5000), true);
+    assert.equal(calculateElapsedMilliseconds(running), 0);
+});
+
+test('repeated HTTP confirmation prevents older messages from another match rewinding the court', () => {
+    const current = { event_id: 'event', court_id: 'court', match_id: 'current', timer: running, server_now_ms: epoch };
+    const confirmed = acceptTimerState(current, { ...current, observed_at_ms: epoch + 1000 }, { canonical: true });
+    const stale = { ...current, match_id: 'previous', server_now_ms: epoch + 500 };
+    assert.equal(acceptTimerState(confirmed, stale), confirmed);
+});
+
+test('the first HTTP sample corrects a slow initial page before the monitor trusts a running timer', () => {
+    let localTime = 0;
+    const clock = createServerClock(() => localTime, epoch - 3000);
+    assert.equal(clock.hasSample, false);
+    localTime = 40;
+    clock.observe({ server_received_at_ms: epoch + 15, server_now_ms: epoch + 25 }, 0, localTime);
+    assert.equal(clock.hasSample, true);
+    assert.equal(clock.now(), epoch + 40);
+    clock.recalibrate();
+    assert.equal(clock.hasSample, false);
 });

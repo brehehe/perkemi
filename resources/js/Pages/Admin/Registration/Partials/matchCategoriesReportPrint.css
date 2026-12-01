@@ -1,0 +1,27 @@
+@media print {
+    .theme-shell:has(.match-categories-report) {
+        display: block;
+        min-height: 0;
+        background: white;
+        color: black;
+    }
+
+    .theme-shell:has(.match-categories-report) > :not(:has(> main > .match-categories-report)),
+    .theme-shell > :has(> main > .match-categories-report) > :not(main),
+    main:has(> .match-categories-report) > :not(.match-categories-report) {
+        display: none;
+    }
+
+    .theme-shell > :has(> main > .match-categories-report),
+    main:has(> .match-categories-report) {
+        display: block;
+        min-height: 0;
+        margin: 0;
+        overflow: visible;
+        padding: 0;
+    }
+
+    .match-categories-report :is(section, h1, h2, h3, h4, th, td, p, span) {
+        color: black;
+    }
+}

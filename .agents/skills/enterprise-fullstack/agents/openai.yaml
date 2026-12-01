@@ -1,0 +1,4 @@
+interface:
+  display_name: "Enterprise Full-Stack V7"
+  short_description: "Laravel, React, Baseline UI and performance engineering"
+  default_prompt: "Use enterprise-fullstack to audit, implement and verify the requested changes."

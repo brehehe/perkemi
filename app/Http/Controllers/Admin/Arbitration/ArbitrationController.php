@@ -21,6 +21,7 @@ use App\Services\EmbuParticipantDetails;
 use App\Services\Panitera\EmbuPenaltyCatalog;
 use App\Services\Panitera\EmbuPenaltyState;
 use App\Services\Panitera\EmbuResultService;
+use App\Services\Referee\ArbitrationEventScope;
 use App\Services\Referee\RefereeIdentity;
 use App\Services\Reports\ReportWorkbook;
 use App\Services\Reports\ScoreReportFormatter;
@@ -38,12 +39,14 @@ use Inertia\Response;
 
 class ArbitrationController extends Controller
 {
+    public function __construct(private ArbitrationEventScope $eventScope) {}
+
     /**
      * Display a listing of registered referees and judges.
      */
     public function referee(Request $request): Response
     {
-        $activeEvent = $this->eventForRequest($request);
+        $activeEvent = $this->eventScope->resolve($request);
         $search = $request->string('search')->trim()->toString();
         $status = $request->string('status')->toString();
         $status = in_array($status, ['active', 'inactive'], true) ? $status : 'all';
@@ -68,7 +71,7 @@ class ArbitrationController extends Controller
                 ->get()
             : collect();
 
-        $assignedReferees = $activeEvent instanceof Event
+        $assignedReferees = ($activeEvent instanceof Event && ($status !== 'all' || $search !== ''))
             ? $activeEvent->referees()
                 ->select([
                     'referees.id',
@@ -93,7 +96,7 @@ class ArbitrationController extends Controller
                     ->orWhere('referees.certification_level', $likeOperator, "%{$search}%")
                     ->orWhere('referees.region', $likeOperator, "%{$search}%")))
                 ->get()
-            : collect();
+            : $allAssignedReferees;
 
         $nationalA = $allAssignedReferees->filter(fn ($referee) => Str::contains(Str::lower((string) $referee->certification_level), ['nasional a', 'national a']))->count();
         $nationalB = $allAssignedReferees->filter(fn ($referee) => Str::contains(Str::lower((string) $referee->certification_level), ['nasional b', 'national b']))->count();
@@ -122,9 +125,8 @@ class ArbitrationController extends Controller
         ])->values();
 
         $canManageEventReferees = $this->canManageEventStaff($request, $activeEvent);
-        $assignedRefereeIds = $allAssignedReferees->pluck('id');
-        $availableReferees = Referee::query()
-            ->whereNotIn('id', $assignedRefereeIds)
+        $availableReferees = fn () => ! $canManageEventReferees ? collect() : Referee::query()
+            ->whereNotIn('id', $allAssignedReferees->pluck('id'))
             ->orderByDesc('is_active')
             ->orderBy('name')
             ->get(['id', 'name', 'dan_grade', 'license_number', 'certification_level', 'region', 'is_active'])
@@ -155,15 +157,15 @@ class ArbitrationController extends Controller
                 'status' => $status,
             ],
             'activeEvent' => $activeEvent?->only(['id', 'name']),
-            'events' => $this->eventOptions($request),
-            'availableReferees' => $availableReferees,
+            'events' => fn () => $this->eventScope->options($request),
+            'availableReferees' => Inertia::optional($availableReferees),
             'canManageEventReferees' => $canManageEventReferees,
         ]);
     }
 
     public function storeReferee(StoreEventRefereeRequest $request): RedirectResponse
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($this->canManageEventStaff($request, $event), 403);
 
         $validated = $request->validated();
@@ -198,7 +200,7 @@ class ArbitrationController extends Controller
 
     public function updateReferee(UpdateEventRefereeRequest $request, Referee $referee): RedirectResponse
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($this->canManageEventStaff($request, $event), 403);
         abort_unless($event?->referees()->whereKey($referee->id)->exists(), 404);
 
@@ -226,7 +228,7 @@ class ArbitrationController extends Controller
 
     public function destroyReferee(Request $request, Referee $referee): RedirectResponse
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($this->canManageEventStaff($request, $event), 403);
         abort_unless($event?->referees()->whereKey($referee->id)->exists(), 404);
 
@@ -248,14 +250,14 @@ class ArbitrationController extends Controller
      */
     public function assignment(Request $request): RedirectResponse
     {
-        $activeEvent = $this->eventForRequest($request);
+        $activeEvent = $this->eventScope->resolve($request);
 
         return to_route('admin.arbitrase.wasit', ['event_id' => $activeEvent?->id]);
     }
 
     public function storeCourtAssignment(StoreEventCourtAssignmentRequest $request, EventCourt $court): RedirectResponse
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($this->canManageEventStaff($request, $event) && $event?->is($court->event), 403);
 
         $validated = $request->validated();
@@ -276,7 +278,7 @@ class ArbitrationController extends Controller
 
     public function destroyCourtAssignment(Request $request, EventCourt $court, EventCourtAssignment $assignment): RedirectResponse
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($this->canManageEventStaff($request, $event) && $event?->is($court->event) && $assignment->event_court_id === $court->id, 404);
 
         $assignment->delete();
@@ -295,7 +297,7 @@ class ArbitrationController extends Controller
         EmbuPenaltyState $penaltyState,
         ScoreReportFormatter $scoreReportFormatter,
     ): Response|RedirectResponse {
-        $activeEvent = $this->eventForRequest($request);
+        $activeEvent = $this->eventScope->resolve($request);
         $refereeSession = null;
         $user = $request->user();
 
@@ -478,6 +480,9 @@ class ArbitrationController extends Controller
                 'category_type' => $activeMatch->matchCategory?->type,
                 'sequence' => $activeMatch->match_sequence,
                 'round_label' => $activeMatch->round_label,
+                'pool' => $activeMatch->pool,
+                'embu_composition_count' => $activeMatch->metadata['embu_composition_count'] ?? $activeMatch->matchCategory?->getEffectiveEmbuCompositionCount() ?? 6,
+                'is_festival' => $activeEvent?->isFestivalMode() ?? false,
                 'participant_label' => $activeMatch->participant_label,
                 'red_label' => $activeMatch->red_label,
                 'blue_label' => $activeMatch->blue_label,
@@ -642,7 +647,7 @@ class ArbitrationController extends Controller
         EventMatchCategory $matchCategory,
         EmbuResultService $results,
     ): RedirectResponse {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($event && $matchCategory->event_id === $event->id && $matchCategory->type === 'embu', 404);
 
         abort_unless($this->isChiefJudge($request, $event), 403, 'Hanya Wasit Utama atau Dewan Arbitrase yang berhak menentukan urutan tie-break.');
@@ -711,46 +716,14 @@ class ArbitrationController extends Controller
         return false;
     }
 
-    private function eventForRequest(Request $request): ?Event
-    {
-        $tenantEvent = $request->attributes->get('tenantEvent');
-        $requestedEventId = $this->requestedEventId($request);
-
-        if ($tenantEvent instanceof Event) {
-            abort_if($requestedEventId !== null && $requestedEventId !== $tenantEvent->id, 404);
-
-            return $tenantEvent;
-        }
-
-        if ($requestedEventId !== null) {
-            return Event::query()->findOrFail($requestedEventId);
-        }
-
-        return Event::query()->where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
-            ?? Event::query()->orderByDesc('start_date')->orderByDesc('id')->first();
-    }
-
-    private function requestedEventId(Request $request): ?string
-    {
-        $eventId = $request->input('event_id');
-        abort_unless($eventId === null || is_string($eventId), 404, 'Event tidak ditemukan.');
-
-        $eventId = trim((string) $eventId);
-        if ($eventId === '' || $eventId === 'all') {
-            return null;
-        }
-
-        abort_unless(Str::isUuid($eventId), 404, 'Event tidak ditemukan.');
-
-        return $eventId;
-    }
-
     public function exportScores(
         Request $request,
         ScoreReportFormatter $formatter,
         ReportWorkbook $workbook,
     ): HttpResponse {
-        $event = $this->eventForRequest($request);
+        abort_if($request->user()?->hasRole('Wasit') && ! $request->user()?->hasAnyRole(['Super Admin', 'Admin']), 403);
+
+        $event = $this->eventScope->resolve($request);
         abort_unless($event instanceof Event, 404, 'Event belum tersedia.');
         $type = $request->string('type')->toString() === 'randori' ? 'randori' : 'embu';
 
@@ -842,7 +815,8 @@ class ArbitrationController extends Controller
         $courtFilter = null;
 
         if ($requestedCourtId !== '') {
-            $court = $event->courts()->find($requestedCourtId);
+            abort_unless(Str::isUuid($requestedCourtId), 404);
+            $court = $event->courts()->findOrFail($requestedCourtId);
             if ($court) {
                 $activeCourtMatch = TournamentMatch::query()
                     ->whereBelongsTo($event)
@@ -926,21 +900,33 @@ class ArbitrationController extends Controller
 
         $submittedQuery = (clone $scoreQuery)->where('status', $type === 'randori' ? 'verified' : 'submitted');
 
-        $embuResults = app(EmbuResultService::class);
-        $embuTies = $event
-            ? $event->matchCategories()
+        $embuTies = function () use ($event): Collection {
+            $scoredCategoryIds = EmbuJudgeScore::query()
+                ->join('tournament_matches', 'embu_judge_scores.tournament_match_id', '=', 'tournament_matches.id')
+                ->where('tournament_matches.event_id', $event->id)
+                ->distinct()
+                ->pluck('tournament_matches.event_match_category_id');
+
+            if ($scoredCategoryIds->isEmpty()) {
+                return collect();
+            }
+
+            $embuResults = app(EmbuResultService::class);
+
+            return $event->matchCategories()
                 ->where('type', 'embu')
                 ->where('is_active', true)
+                ->whereIn('id', $scoredCategoryIds)
                 ->get()
-                ->flatMap(fn (EventMatchCategory $cat) => $embuResults->activeTies($cat))
-                ->values()
-            : collect();
+                ->flatMap(fn (EventMatchCategory $category) => $embuResults->activeTies($category))
+                ->values();
+        };
 
         return Inertia::render('Admin/Arbitration/ScoreReport', [
             'activeEvent' => $event->only(['id', 'name']),
-            'events' => $this->eventOptions($request),
+            'events' => fn () => $this->eventScope->options($request),
             'filters' => ['search' => $search, 'status' => $status, 'type' => $type],
-            'summary' => [
+            'summary' => fn (): array => [
                 'total' => (clone $scoreQuery)->count(),
                 'submitted' => (clone $submittedQuery)->count(),
                 'drafts' => (clone $scoreQuery)->where('status', '!=', $type === 'randori' ? 'verified' : 'submitted')->count(),
@@ -993,27 +979,5 @@ class ArbitrationController extends Controller
             Event::AccessRoleResponsible,
             Event::AccessRoleAdmin,
         ], true);
-    }
-
-    /** @return Collection<int, array<string, mixed>> */
-    private function eventOptions(Request $request): Collection
-    {
-        $tenantEvent = $request->attributes->get('tenantEvent');
-        $events = $tenantEvent instanceof Event
-            ? Event::query()->whereKey($tenantEvent->id)
-            : Event::query();
-
-        return $events
-            ->orderByDesc('is_active')
-            ->orderByDesc('start_date')
-            ->get(['id', 'name', 'city', 'start_date', 'end_date', 'status', 'is_active'])
-            ->map(fn (Event $event): array => [
-                'id' => $event->id,
-                'name' => $event->name,
-                'city' => $event->city,
-                'date_label' => $event->start_date?->translatedFormat('d M Y').' – '.$event->end_date?->translatedFormat('d M Y'),
-                'status_label' => $event->status->label(),
-                'is_active' => (bool) $event->is_active,
-            ]);
     }
 }

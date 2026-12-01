@@ -19,6 +19,7 @@ use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -55,6 +56,44 @@ function portalContingent(User $user, Event $event, string $name): Contingent
 
 test('guest is redirected to login from contingent portal', function () {
     $this->get('/kontingen/registrasi')->assertRedirect(route('login'));
+});
+
+test('portal rejects malformed event IDs before looking up an event', function () {
+    $owner = User::factory()->create()->assignRole('kontingen');
+    $event = portalEvent('Event Valid', 'event-valid', true);
+    portalContingent($owner, $event, 'Kontingen Sendiri');
+
+    $this->actingAs($owner)->get('/kontingen/jadwal?event_id=bukan-uuid')->assertNotFound();
+});
+
+test('portal pages owned master data and registration history with stable ordering', function () {
+    $owner = User::factory()->create()->assignRole('kontingen');
+    $event = portalEvent('Event Arsip', 'event-arsip', true);
+    $contingent = portalContingent($owner, $event, 'Kontingen Sendiri');
+    $other = portalContingent(User::factory()->create(), $event, 'Kontingen Lain');
+
+    foreach (range(1, 21) as $number) {
+        $name = sprintf('Peserta %02d', $number);
+        Athlete::create(['contingent_id' => $contingent->id, 'name' => $name, 'gender' => 'L']);
+        Official::create(['contingent_id' => $contingent->id, 'name' => $name, 'role' => $number === 21 ? 'Manajer' : 'Pelatih']);
+        Registration::create(['event_id' => $event->id, 'contingent_id' => $contingent->id, 'registration_number' => 'REG-'.$name]);
+    }
+    Official::create(['contingent_id' => $other->id, 'name' => 'Official Lain', 'role' => 'Manajer']);
+
+    $this->actingAs($owner)->get('/kontingen/atlet')
+        ->assertInertia(fn (Assert $page) => $page->has('athletes', 20)->where('pagination.total', 21));
+    $this->get('/kontingen/atlet?page=2')
+        ->assertInertia(fn (Assert $page) => $page->has('athletes', 1)->where('athletes.0.name', 'Peserta 21'));
+    $this->get('/kontingen/official?search=manajer')
+        ->assertInertia(fn (Assert $page) => $page->has('officials', 1)->where('officials.0.name', 'Peserta 21'));
+    $this->get('/kontingen/riwayat-pendaftaran')
+        ->assertInertia(fn (Assert $page) => $page->has('registrations', 15)->where('pagination.total', 21));
+    $this->get('/kontingen/riwayat-pendaftaran?page=2')
+        ->assertInertia(fn (Assert $page) => $page->has('registrations', 6)->where('pagination.current_page', 2));
+    $this->get('/kontingen/registrasi')
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('registration.registration_number', 'REG-Peserta 21')
+            ->where('registration_events.0.registration.registration_number', 'REG-Peserta 21'));
 });
 
 test('only a contingent account with owned data may access the portal', function () {
@@ -141,6 +180,10 @@ test('legacy admin registration URLs redirect contingent role to its dedicated p
 
     $this->actingAs($owner)->withSession(['tenant_event_id' => $event->id])
         ->get('/admin/pendaftaran/nomor-pertandingan')
+        ->assertRedirect(route('kontingen.registrasi'));
+
+    $this->actingAs($owner)->withSession(['tenant_event_id' => $event->id])
+        ->get('/admin/pendaftaran/nomor-pertandingan/laporan')
         ->assertRedirect(route('kontingen.registrasi'));
 });
 
@@ -637,10 +680,19 @@ test('contingent portal exposes randori bracket page with categories and highlig
         'red_label' => 'Kenshi Bayu Angga',
         'blue_label' => 'Kenshi Lawan',
         'status' => 'scheduled',
+        'is_bye' => true,
     ]);
 
-    $this->actingAs($owner)
-        ->get('/kontingen/bagan')
+    DB::enableQueryLog();
+    try {
+        $response = $this->actingAs($owner)->get('/kontingen/bagan');
+        $queries = collect(DB::getQueryLog())->pluck('query');
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $response
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Contingent/Portal')
@@ -655,7 +707,10 @@ test('contingent portal exposes randori bracket page with categories and highlig
             ->where('selected_category.id', $category->id)
             ->has('matches', 1)
             ->where('matches.0.aka_label', 'Kenshi Bayu Angga')
-            ->where('matches.0.red_entry_id', $entry->id));
+            ->where('matches.0.red_entry_id', $entry->id)
+            ->where('matches.0.status', 'scheduled'));
+    expect($match->fresh()->status)->toBe('scheduled')
+        ->and($queries->contains(fn (string $sql) => str_starts_with(strtolower($sql), 'update "tournament_matches"')))->toBeFalse();
 });
 
 test('contingent randori bracket prioritizes entered categories over others', function () {

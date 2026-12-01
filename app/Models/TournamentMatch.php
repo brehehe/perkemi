@@ -14,6 +14,8 @@ class TournamentMatch extends Model
 {
     use HasFactory, HasUuids, SoftDeletes;
 
+    public const ScheduleLockedStatuses = ['in_progress', 'live', 'completed', 'finished'];
+
     /** @var list<string> */
     protected $fillable = [
         'tournament_drawing_id',
@@ -47,6 +49,27 @@ class TournamentMatch extends Model
         'is_bye',
         'metadata',
     ];
+
+    public function isScheduleLocked(): bool
+    {
+        return in_array($this->status, self::ScheduleLockedStatuses, true);
+    }
+
+    public function scoringPanelKey(): string
+    {
+        $stage = $this->phase === 'final' ? 'final' : 'pool';
+
+        return filled($this->pool) ? $stage.':'.$this->pool : $stage;
+    }
+
+    public function embuScoringAspectCount(): int
+    {
+        $compositions = (int) ($this->metadata['embu_composition_count']
+            ?? $this->matchCategory?->getEffectiveEmbuCompositionCount()
+            ?? 6);
+
+        return max(4, min(6, $compositions)) + 4;
+    }
 
     protected function casts(): array
     {

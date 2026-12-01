@@ -36,8 +36,10 @@ class EventContext
             ->first();
 
         if (! $event && $request->user()?->hasRole('Panitera')) {
-            $event = Event::query()->where('is_active', true)->first()
-                ?? Event::query()->orderByDesc('start_date')->first();
+            $event = Event::query()->where('is_active', true)
+                ->orderByDesc('start_date')
+                ->orderByDesc('id')
+                ->first();
         }
 
         abort_unless($event instanceof Event, 404, 'Event untuk Panitera belum tersedia.');
@@ -151,13 +153,13 @@ class EventContext
                 $eventQuery->whereHas('users', fn (Builder $userQuery) => $userQuery->whereKey($user?->id))
                     ->orWhereHas('clerks', fn (Builder $clerkQuery) => $clerkQuery->whereRaw('LOWER(clerks.email) = ?', [$email]))
                     ->orWhereHas('fieldCoordinators', fn (Builder $coordinatorQuery) => $coordinatorQuery->whereRaw('LOWER(field_coordinators.email) = ?', [$email]))
-                    ->orWhereHas('referees', function (Builder $refereeQuery) use ($user, $email, $refereeId): void {
+                    ->when($user?->hasRole('Wasit'), fn (Builder $scope) => $scope->orWhereHas('referees', function (Builder $refereeQuery) use ($user, $email, $refereeId): void {
                         $refereeQuery->where('referees.user_id', $user?->id)
                             ->orWhereRaw('LOWER(referees.email) = ?', [$email]);
                         if (is_string($refereeId) && $refereeId !== '') {
                             $refereeQuery->orWhere('referees.id', $refereeId);
                         }
-                    });
+                    }));
             });
         }
 

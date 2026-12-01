@@ -18,6 +18,7 @@ use App\Services\TournamentDrawingGenerator;
 use App\Services\WeighInService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event as EventFacade;
+use Illuminate\Validation\ValidationException;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -62,6 +63,28 @@ test('admin can view weigh-in station with statistics and categories', function 
         'is_active' => true,
     ]);
 
+    EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Kosong Tanpa Peserta',
+        'type' => 'randori',
+        'gender' => 'male',
+        'min_weight' => 50.0,
+        'max_weight' => 55.0,
+        'is_active' => true,
+    ]);
+
+    $contingent = makeTestContingent();
+    $athlete = Athlete::create([
+        'contingent_id' => $contingent->id,
+        'name' => 'Kenshi Test',
+        'gender' => 'male',
+    ]);
+    AthleteMatchCategoryEntry::create([
+        'event_id' => $event->id,
+        'athlete_id' => $athlete->id,
+        'event_match_category_id' => $category->id,
+    ]);
+
     $this->actingAs($admin)
         ->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id]))
         ->assertOk()
@@ -70,8 +93,51 @@ test('admin can view weigh-in station with statistics and categories', function 
             ->where('event.id', $event->id)
             ->has('categories', 1)
             ->has('overallStats')
-            ->where('overallStats.total', 0)
+            ->where('overallStats.total', 1)
         );
+
+    $secondCategory = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Putra 65-70 kg',
+        'type' => 'randori',
+        'gender' => 'male',
+        'is_active' => true,
+    ]);
+    for ($number = 1; $number <= 25; $number++) {
+        $entrant = Athlete::create([
+            'contingent_id' => $contingent->id,
+            'name' => "Kenshi Putra {$number}",
+            'gender' => 'male',
+        ]);
+        AthleteMatchCategoryEntry::create([
+            'event_id' => $event->id,
+            'athlete_id' => $entrant->id,
+            'event_match_category_id' => $secondCategory->id,
+        ]);
+    }
+
+    $this->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id, 'category_id' => 'all']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('selectedCategory', null)
+            ->where('filters.category_id', 'all')
+            ->has('entries', 25)
+            ->where('entriesPagination.total', 26)
+            ->where('entriesPagination.last_page', 2));
+
+    $this->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id, 'category_id' => 'all', 'page' => 2]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('entriesPagination.current_page', 2)
+            ->has('entries', 1));
+
+    $entry = AthleteMatchCategoryEntry::query()->whereBelongsTo($category, 'matchCategory')->firstOrFail();
+    $entry->update(['weigh_in_status' => 'failed']);
+    $this->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id, 'status' => 'disqualified']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('entries', 1)
+            ->where('entries.0.id', $entry->id));
+
+    $this->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id, 'category_id' => fake()->uuid()]))
+        ->assertNotFound();
 });
 
 test('operator can record weigh-in and status is evaluated correctly', function () {
@@ -148,6 +214,68 @@ test('operator can record weigh-in and status is evaluated correctly', function 
     expect($entry->weigh_in_status)->toBe('underweight');
 });
 
+test('weigh-in batch keeps changes within the selected event', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('Super Admin');
+
+    $makeEntry = function (string $slug): AthleteMatchCategoryEntry {
+        $event = Event::create([
+            'name' => $slug,
+            'slug' => $slug,
+            'venue' => 'GOR Kertajaya',
+            'city' => 'Surabaya',
+            'start_date' => '2026-10-01',
+            'end_date' => '2026-10-03',
+        ]);
+        $category = EventMatchCategory::create([
+            'event_id' => $event->id,
+            'name' => 'Randori 60–65 kg',
+            'type' => 'randori',
+            'gender' => 'male',
+            'is_active' => true,
+        ]);
+        $athlete = Athlete::create([
+            'name' => 'Atlet '.$slug,
+            'gender' => 'male',
+            'contingent_id' => makeTestContingent()->id,
+        ]);
+
+        return AthleteMatchCategoryEntry::create([
+            'event_id' => $event->id,
+            'event_match_category_id' => $category->id,
+            'athlete_id' => $athlete->id,
+        ]);
+    };
+
+    $entry = $makeEntry('timbang-utama');
+    $other = $makeEntry('timbang-lain');
+    $localItem = ['id' => $entry->id, 'actual_weight' => 62.0];
+    $otherItem = ['id' => $other->id, 'actual_weight' => 63.0];
+    $this->actingAs($admin);
+
+    $this->post(route('admin.pertandingan.weigh-in.batch'), [
+        'event_id' => $entry->event_id,
+        'entries' => [$localItem, $otherItem],
+    ])->assertNotFound();
+    expect($entry->fresh()->actual_weight)->toBeNull()->and($other->fresh()->actual_weight)->toBeNull();
+
+    $this->post(route('admin.pertandingan.weigh-in.update', $other), [
+        'event_id' => $entry->event_id,
+        'actual_weight' => 63.0,
+    ])->assertNotFound();
+
+    $this->get(route('admin.pertandingan.weigh-in.export', [
+        'event_id' => $entry->event_id,
+        'category_id' => $other->event_match_category_id,
+    ]))->assertNotFound();
+
+    $this->post(route('admin.pertandingan.weigh-in.batch'), [
+        'event_id' => $entry->event_id,
+        'entries' => [$localItem],
+    ])->assertRedirect()->assertSessionHasNoErrors();
+    expect((float) $entry->fresh()->actual_weight)->toBe(62.0)->and($other->fresh()->actual_weight)->toBeNull();
+});
+
 test('locked category prevents weigh-in modifications unless unlocked', function () {
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
@@ -187,13 +315,30 @@ test('locked category prevents weigh-in modifications unless unlocked', function
         'weigh_in_status' => 'pending',
     ]);
 
-    // Lock category
+    $staff = User::factory()->create();
+    $event->users()->attach($staff, ['access_role' => Event::AccessRoleStaff]);
+    $entry->update(['weigh_in_by' => $staff->id]);
+    $entry->load('matchCategory');
+
     $this->actingAs($admin)
         ->post(route('admin.pertandingan.weigh-in.lock', $category))
         ->assertRedirect();
 
-    $category->refresh();
-    expect($category->weigh_in_locked_at)->not->toBeNull();
+    expect($category->fresh()->weigh_in_locked_at)->not->toBeNull()
+        ->and($entry->fresh()->weigh_in_by)->toBe($staff->id);
+    expect(fn () => app(WeighInService::class)->recordWeighIn($entry, 62.0, null, $staff->id))
+        ->toThrow(ValidationException::class);
+
+    $this->actingAs($staff)
+        ->get(route('admin.pertandingan.weigh-in.index', ['event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('canManageWeighIn', true)
+            ->where('isSuperOrAdmin', false));
+    $this->post(route('admin.pertandingan.weigh-in.unlock', $category))->assertForbidden();
+    $this->post(route('admin.pertandingan.weigh-in.update', $entry), [
+        'actual_weight' => 62.0,
+        'force_override' => true,
+    ])->assertForbidden();
 
     // Attempt to update entry while locked -> throws validation error
     $this->actingAs($admin)

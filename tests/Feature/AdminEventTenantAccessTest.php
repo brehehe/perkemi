@@ -56,11 +56,39 @@ test('an event user can access only their related event through its tenant subdo
             ->has('events.data', 1)
             ->where('events.data.0.id', $event->id)
             ->where('stats.total_events', 1)
+            ->reloadOnly('homepageEventOptions', fn (Assert $options) => $options
+                ->has('homepageEventOptions', 1)
+                ->where('homepageEventOptions.0.value', $event->id))
         );
 
     $this->actingAs($eventUser)
         ->get("http://kejurda-tenant-2026.localhost/admin/master/event/{$otherEvent->id}/detail")
         ->assertNotFound();
+
+    $this->get("http://kejurda-tenant-2026.localhost/admin/master/event/detail?event_id={$otherEvent->id}&tab=fees")
+        ->assertNotFound();
+
+    $this->get(route('admin.master.event.detail.default', ['event_id' => $otherEvent->id, 'tab' => 'fees']))
+        ->assertNotFound();
+
+    $this->get(route('admin.master.event.detail.default', ['event_id' => $event->id, 'tab' => 'fees']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('activeTab', 'fees')
+            ->where('event.id', $event->id)
+            ->has('allEvents', 1)
+            ->where('allEvents.0.id', $event->id));
+
+    Role::findOrCreate('Admin', 'web');
+    $admin = User::factory()->create()->assignRole('Admin');
+    $this->actingAs($admin)
+        ->withSession(['tenant_event_id' => $event->id, 'tenant_event_slug' => $event->slug])
+        ->get("http://localhost/admin/master/event/detail?event_id={$otherEvent->id}&tab=fees")
+        ->assertOk()
+        ->assertSessionHas('tenant_event_id', $otherEvent->id)
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('activeTab', 'fees')
+            ->where('event.id', $otherEvent->id)
+            ->where('tenant.event.id', $otherEvent->id));
 });
 
 test('a user without an event relationship cannot access its tenant subdomain', function () {
@@ -210,9 +238,12 @@ test('a tenant user only sees registrations belonging to their event', function 
         ->get('http://kejurda-registrasi-2026.localhost/admin/pendaftaran/registrasi')
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Registration/Index')
-            ->has('registrations.data', 1)
-            ->where('registrations.data.0.id', $tenantRegistration->id)
-            ->where('stats.total_registrations', 1)
+            ->missing('registrationBoard')
+            ->missing('paymentMethods')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $tenantRegistration->id)
+                ->where('registrationBoard.stats.total_registrations', 1))
         );
 });
 
@@ -257,17 +288,33 @@ test('registration and verification lists stay scoped to the selected event in a
 
     $this->actingAs($admin)->get('/admin/pendaftaran/registrasi')
         ->assertInertia(fn (Assert $page) => $page->where('activeEvent.id', $firstEvent->id)
-            ->has('registrations.data', 1)->where('registrations.data.0.id', $firstRegistration->id)
-            ->where('stats.total_registrations', 1)->has('eventOptions', 2));
-    $this->actingAs($admin)->get("/admin/pendaftaran/registrasi?event_id={$secondEvent->id}")
+            ->has('eventOptions', 2)
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $firstRegistration->id)
+                ->where('registrationBoard.stats.total_registrations', 1)));
+    $this->actingAs($admin)->get('/admin/pendaftaran/registrasi?'.http_build_query([
+        'event_id' => $secondEvent->id,
+        'search' => 'dojo kedua',
+        'status' => 'tidak-valid',
+        'per_page' => 1000,
+    ]))
         ->assertInertia(fn (Assert $page) => $page->where('activeEvent.id', $secondEvent->id)
-            ->has('registrations.data', 1)->where('registrations.data.0.id', $secondRegistration->id)
-            ->where('stats.total_registrations', 1));
+            ->where('filters.search', 'dojo kedua')
+            ->where('filters.status', 'all')
+            ->where('filters.per_page', 100)
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $secondRegistration->id)
+                ->where('registrationBoard.stats.total_registrations', 1)));
     $this->actingAs($admin)->get("/admin/pendaftaran/verifikasi?event_id={$secondEvent->id}")
         ->assertInertia(fn (Assert $page) => $page->where('activeEvent.id', $secondEvent->id)
             ->has('athletes.data', 1)->where('athletes.data.0.id', $secondAthlete->id)
             ->has('contingents', 1)->where('contingents.0.id', $secondContingent->id)
-            ->has('matchCategories', 1)->where('matchCategories.0.id', $secondCategory->id)
+            ->reloadOnly('matchCategories', fn (Assert $options) => $options
+                ->has('matchCategories', 1)->where('matchCategories.0.id', $secondCategory->id))
             ->where('stats.total_kenshi', 1));
     $this->actingAs($admin)->post("/admin/pendaftaran/verifikasi/{$secondAthlete->id}/match-category", [
         'event_id' => $secondEvent->id,
@@ -282,13 +329,17 @@ test('registration and verification lists stay scoped to the selected event in a
     $this->withSession(['tenant_event_id' => $firstEvent->id, 'tenant_event_slug' => $firstEvent->slug])
         ->actingAs($admin)->get("/admin/pendaftaran/registrasi?event_id={$secondEvent->id}")
         ->assertInertia(fn (Assert $page) => $page->where('activeEvent.id', $firstEvent->id)
-            ->has('registrations.data', 1)->where('registrations.data.0.id', $firstRegistration->id)
-            ->has('eventOptions', 1));
+            ->has('eventOptions', 1)
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $firstRegistration->id)));
     $this->withSession(['tenant_event_id' => $firstEvent->id, 'tenant_event_slug' => $firstEvent->slug])
         ->actingAs($admin)->get("/admin/pendaftaran/verifikasi?event_id={$secondEvent->id}")
         ->assertInertia(fn (Assert $page) => $page->where('activeEvent.id', $firstEvent->id)
             ->has('athletes.data', 1)->where('athletes.data.0.id', $firstAthlete->id)
-            ->has('matchCategories', 1)->where('matchCategories.0.id', $firstCategory->id)
+            ->reloadOnly('matchCategories', fn (Assert $options) => $options
+                ->has('matchCategories', 1)->where('matchCategories.0.id', $firstCategory->id))
             ->where('stats.total_kenshi', 1));
 });
 
@@ -365,14 +416,17 @@ test('a tenant dashboard only aggregates data from its event', function () {
         ->get('http://kejurda-dashboard-2026.localhost/admin/dashboard')
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Dashboard')
-            ->where('stats.total_athletes', 1)
-            ->where('stats.total_contingents', 1)
-            ->where('stats.total_registrations', 1)
-            ->where('stats.verified_count', 1)
-            ->where('stats.total_amount', 500000)
-            ->has('latestContingents', 1)
-            ->has('latestRegistrations.data', 1)
-            ->where('latestRegistrations.data.0.id', $tenantRegistration->id)
+            ->loadDeferredProps('dashboard-summary', fn (Assert $deferred) => $deferred
+                ->where('dashboardSummary.stats.total_athletes', 1)
+                ->where('dashboardSummary.stats.total_contingents', 1)
+                ->where('dashboardSummary.stats.total_registrations', 1)
+                ->where('dashboardSummary.stats.verified_count', 1)
+                ->where('dashboardSummary.stats.total_amount', 500000))
+            ->reloadOnly('dashboardDetail', fn (Assert $detail) => $detail
+                ->has('dashboardDetail.latestContingents', 1))
+            ->reloadOnly('latestRegistrations', fn (Assert $registrations) => $registrations
+                ->has('latestRegistrations.data', 1)
+                ->where('latestRegistrations.data.0.id', $tenantRegistration->id))
         );
 });
 
@@ -467,6 +521,22 @@ test('a tenant user only manages athletes and officials from their event conting
         'gender' => 'male',
     ]);
 
+    User::factory()->create();
+    $catalogUrl = 'http://kejurda-peserta-2026.localhost/admin/master/contingent';
+    $this->actingAs($eventUser)
+        ->get($catalogUrl)
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('contingents.data', 1)
+            ->where('contingents.data.0.id', $tenantContingent->id)
+            ->where('filters.event_id', $event->id)
+            ->where('stats.total_contingents', 1)
+            ->where('canSelectAllEvents', false)
+            ->has('events', 1)
+            ->has('users', 1)
+            ->where('users.0.id', $eventUser->id));
+
+    $this->get($catalogUrl.'?event_id='.$otherEvent->id)->assertNotFound();
+
     $this->actingAs($eventUser)
         ->get('http://kejurda-peserta-2026.localhost/admin/master/athlete')
         ->assertInertia(fn (Assert $page) => $page
@@ -556,7 +626,12 @@ test('a user with viewer role can view dashboard and reports but all management 
 
     $this->actingAs($viewer)
         ->get('http://kejurda-pengamat-2026.localhost/admin/pendaftaran/registrasi')
-        ->assertOk();
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('Admin/Registration/Index')
+            ->where('canCreate', false)
+            ->where('canEditRegistrations', false)
+            ->where('canManageRegistrations', false));
 
     $this->actingAs($viewer)
         ->get('http://kejurda-pengamat-2026.localhost/admin/pertandingan/drawing')

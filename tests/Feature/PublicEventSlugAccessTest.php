@@ -16,6 +16,7 @@ use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -163,7 +164,7 @@ test('public event page exposes only its own referees schedules champions scores
         'winner_corner' => 'aka',
         'status' => 'verified',
     ]);
-    TournamentMatch::create([
+    $bye = TournamentMatch::create([
         'tournament_drawing_id' => $randoriDrawing->id,
         'event_id' => $event->id,
         'event_match_category_id' => $randoriCategory->id,
@@ -174,7 +175,7 @@ test('public event page exposes only its own referees schedules champions scores
         'bracket_position' => 2,
         'red_label' => 'Atlet Lolos Otomatis',
         'blue_label' => 'BYE',
-        'status' => 'completed',
+        'status' => 'pending',
         'is_bye' => true,
     ]);
 
@@ -196,7 +197,9 @@ test('public event page exposes only its own referees schedules champions scores
             ->has('randoriBrackets.0.rounds.0.matches', 2)
             ->where('randoriBrackets.0.rounds.0.matches.0.winner', 'aka')
             ->where('randoriBrackets.0.rounds.0.matches.1.is_bye', true)
+            ->where('randoriBrackets.0.rounds.0.matches.1.status', 'pending')
             ->where('randoriBrackets.0.rounds.0.matches.1.shiro', 'BYE'));
+    expect($bye->fresh()->status)->toBe('pending');
 });
 
 test('draft event is not accessible by public guests', function () {
@@ -329,7 +332,7 @@ test('event staff can enter tenant context via slug and scope dashboard', functi
     // Entering via slug admin sets session and redirects to dashboard
     $this->actingAs($eventUser)
         ->get('/event/kejurda-tenant-slug-2026/admin')
-        ->assertRedirect('/admin/dashboard')
+        ->assertRedirect('/admin/dashboard?event_id='.$event->id)
         ->assertSessionHas('tenant_event_id', $event->id);
 
     // Visiting dashboard in that session scopes tenant to the event
@@ -422,6 +425,7 @@ test('guest can access public court monitor without login', function () {
             ->component('Admin/Panitera/CourtMonitor')
             ->where('activeEvent.name', $event->name)
             ->where('court.name', 'Court 1 - Tatami A')
+            ->where('spectatorTimerChannel', "court-timer.{$event->id}.{$court->id}")
             ->has('monitor')
         );
 
@@ -430,7 +434,11 @@ test('guest can access public court monitor without login', function () {
         ->assertJsonStructure(['server_now', 'court_status', 'progress']);
 
     $this->getJson("/event/{$event->slug}/court/{$court->id}/monitor/timer")
-        ->assertOk();
+        ->assertOk()->assertHeader('Cache-Control', 'max-age=0, no-store, private');
+
+    $event->update(['status' => EventStatus::Draft, 'is_active' => false]);
+    $this->get("/event/{$event->slug}/court/{$court->id}/monitor")
+        ->assertInertia(fn (Assert $page) => $page->where('spectatorTimerChannel', null));
 });
 
 test('public event page provides live tatami court active score, on deck next match, and qr code monitor url for spectators', function () {
@@ -517,7 +525,9 @@ test('public event page provides live tatami court active score, on deck next ma
         'is_bye' => false,
     ]);
 
-    $this->get('/event/kejurda-live-arena-2026')
+    $url = '/event/kejurda-live-arena-2026';
+    $response = $this->get($url);
+    $response
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Public/Event/Show')
@@ -532,4 +542,23 @@ test('public event page provides live tatami court active score, on deck next ma
             ->where('courts.0.next_match.round', 'Babak 1')
             ->where('courts.0.qr_url', fn ($url) => str_contains($url, 'quickchart.io'))
         );
+
+    DB::enableQueryLog();
+    try {
+        $this->get($url, [
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => $response->inertiaPage()['version'],
+            'X-Inertia-Partial-Component' => 'Public/Event/Show',
+            'X-Inertia-Partial-Data' => 'courts,matchSchedule,championGroups,embuScores,randoriBrackets',
+        ])->assertOk()
+            ->assertJsonPath('props.courts.0.next_match.sequence', 2)
+            ->assertJsonMissingPaths(['props.event', 'props.contingents', 'props.paymentMethods']);
+
+        expect(collect(DB::getQueryLog())->pluck('query')->implode(' '))->not->toContain(
+            'from "event_age_categories"', 'from "payment_methods"', 'from "rundowns"',
+        );
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
 });

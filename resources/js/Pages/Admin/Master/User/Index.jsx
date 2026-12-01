@@ -1,3 +1,4 @@
+import MasterListSearch, { MasterListSummary, useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -12,8 +13,8 @@ export default function UserIndex({
     filters = { search: '', role: 'all' },
     auth = {},
 }) {
-    const [searchTerm, setSearchTerm] = useState(filters.search || '');
-    const [selectedRole, setSelectedRole] = useState(filters.role || 'all');
+    const list = useMasterList({ url: '/admin/master/user', only: ['users'], appliedSearch: filters.search });
+    const selectedRole = filters.role || 'all';
 
     // Modals state
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -38,31 +39,8 @@ export default function UserIndex({
         role: rolesList[0]?.name || 'kontingen',
     });
 
-    const handleFilter = (newFilters = {}) => {
-        const queryParams = {
-            search: newFilters.search !== undefined ? newFilters.search : searchTerm,
-            role: newFilters.role !== undefined ? newFilters.role : selectedRole,
-        };
-
-        router.get('/admin/master/user', queryParams, { preserveState: true, replace: true });
-    };
-
-    const handleSearchSubmit = (e) => {
-        e.preventDefault();
-        handleFilter({ search: searchTerm });
-    };
-
-    const handlePageChange = (page) => {
-        router.get(
-            '/admin/master/user',
-            {
-                search: searchTerm,
-                role: selectedRole,
-                page,
-            },
-            { preserveState: true, replace: true }
-        );
-    };
+    const handleFilter = (newFilters = {}) => list.visit({ ...filters, search: list.search, ...newFilters });
+    const handlePageChange = (page) => list.visit({ ...filters, page });
 
     const openCreateModal = () => {
         reset();
@@ -199,100 +177,7 @@ export default function UserIndex({
                 </div>
             </div>
 
-            {/* ════ 4 POLISHED STAT CARDS ════ */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-                {/* 1. Total Pengguna */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Total Pengguna
-                        </span>
-                        <div className="size-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[#c0392b] flex items-center justify-center shrink-0 border border-rose-100 dark:border-rose-900/30">
-                            <i className="fa-solid fa-users text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.total_users}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium text-[11px] border border-slate-200 dark:border-slate-700">
-                                <i className="fa-solid fa-database text-[9px] text-[#c0392b]" />
-                                Akun terdaftar
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 2. Administrator */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Administrator
-                        </span>
-                        <div className="size-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-[#b8860b] flex items-center justify-center shrink-0 border border-amber-200 dark:border-amber-900/30">
-                            <i className="fa-solid fa-shield-halved text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.admin_users}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium text-[11px] border border-slate-200 dark:border-slate-700">
-                                <i className="fa-solid fa-key text-[9px]" />
-                                Akses penuh sistem
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 3. Akun Kontingen */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Akun Kontingen
-                        </span>
-                        <div className="size-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-100 dark:border-emerald-900/30">
-                            <i className="fa-solid fa-flag text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.contingent_users}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium text-[11px] border border-emerald-200 dark:border-emerald-800">
-                                <i className="fa-solid fa-user-check text-[9px]" />
-                                Manajer dojo/cabang
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. Wasit & Juri */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Wasit & Perangkat
-                        </span>
-                        <div className="size-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-100 dark:border-blue-900/30">
-                            <i className="fa-solid fa-gavel text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.referee_users}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium text-[11px] border border-blue-200 dark:border-blue-800">
-                                <i className="fa-solid fa-whistle text-[9px]" />
-                                Petugas tatami
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            </div>
+            <MasterListSummary metrics={[['Total pengguna', stats.total_users], ['Admin', stats.admin_users], ['Akun kontingen', stats.contingent_users], ['Wasit & perangkat', stats.referee_users]]} />
 
             {/* ════ FILTER & SEARCH BAR ════ */}
             <div className="p-3.5 mb-6 rounded-2xl bg-white border border-[#ede9e1] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -309,30 +194,23 @@ export default function UserIndex({
                                 { value: 'all', label: 'Semua Role Akses' },
                                 ...rolesList.map((r) => ({ value: r.name, label: r.name })),
                             ]}
+                            disabled={list.pendingQuery !== null}
                             value={selectedRole}
                             onChange={(val) => {
                                 const nextVal = val || 'all';
-                                setSelectedRole(nextVal);
+
                                 handleFilter({ role: nextVal });
                             }}
                         />
                     </div>
                 </div>
 
-                <form onSubmit={handleSearchSubmit} className="w-full sm:w-72">
-                    <Input
-                        value={searchTerm}
-                        onChange={(event) => setSearchTerm(event.target.value)}
-                        placeholder="Cari nama, email, nomor HP..."
-                        iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />}
-                        clearable
-                        onClear={() => {
-                            setSearchTerm('');
-                            handleFilter({ search: '' });
-                        }}
-                        size="sm"
-                    />
-                </form>
+                <MasterListSearch
+                    list={list}
+                    label="Cari pengguna"
+                    placeholder="Cari nama, email, nomor HP..."
+                    applySearch={(search) => handleFilter({ search })}
+                />
             </div>
 
             {/* ════ TABLE VIEW (ELEVATED & TIDY) ════ */}
@@ -350,7 +228,7 @@ export default function UserIndex({
                 </div>
             ) : (
                 <div className="mb-6 rounded-2xl border border-[#ede9e1] bg-white shadow-xs overflow-hidden">
-                    <TableContainer ariaLabel="Tabel data">
+                    <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel data">
                         <table className="responsive-data-table whitespace-nowrap w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="bg-[#faf8f5] border-b border-[#ede9e1] text-[#8c827a] uppercase text-[10px] font-semibold tracking-wider whitespace-nowrap">
@@ -445,6 +323,7 @@ export default function UserIndex({
                         <Pagination
                             pagination={users}
                             label="pengguna"
+                            disabled={list.pendingQuery !== null}
                             onPageChange={handlePageChange}
                         />
                     )}

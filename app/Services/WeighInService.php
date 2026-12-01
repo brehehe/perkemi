@@ -40,20 +40,23 @@ class WeighInService
         string $userId,
         bool $forceOverride = false
     ): AthleteMatchCategoryEntry {
-        $category = $entry->matchCategory;
+        return DB::transaction(function () use ($entry, $actualWeight, $notes, $userId, $forceOverride): AthleteMatchCategoryEntry {
+            $category = EventMatchCategory::query()->lockForUpdate()->findOrFail($entry->event_match_category_id);
+            $entry = AthleteMatchCategoryEntry::query()->lockForUpdate()->findOrFail($entry->id);
+            $entry->setRelation('matchCategory', $category);
 
-        if (! $forceOverride && ($entry->weigh_in_locked_at !== null || $category?->weigh_in_locked_at !== null)) {
-            throw ValidationException::withMessages([
-                'weigh_in' => 'Sesi penimbangan telah dikunci. Buka kunci terlebih dahulu untuk melakukan perubahan data.',
-            ]);
-        }
+            if (! $forceOverride && ($entry->weigh_in_locked_at !== null || $category->weigh_in_locked_at !== null)) {
+                throw ValidationException::withMessages([
+                    'weigh_in' => 'Sesi penimbangan telah dikunci. Buka kunci terlebih dahulu untuk melakukan perubahan data.',
+                ]);
+            }
 
-        $minWeight = $category?->min_weight !== null ? (float) $category->min_weight : null;
-        $maxWeight = $category?->max_weight !== null ? (float) $category->max_weight : null;
+            $status = $this->evaluateStatus(
+                $actualWeight,
+                $category->min_weight === null ? null : (float) $category->min_weight,
+                $category->max_weight === null ? null : (float) $category->max_weight,
+            );
 
-        $status = $this->evaluateStatus($actualWeight, $minWeight, $maxWeight);
-
-        return DB::transaction(function () use ($entry, $actualWeight, $status, $notes, $userId): AthleteMatchCategoryEntry {
             $entry->update([
                 'actual_weight' => $actualWeight,
                 'weigh_in_status' => $status,
@@ -84,7 +87,7 @@ class WeighInService
             AthleteMatchCategoryEntry::query()
                 ->where('event_match_category_id', $category->id)
                 ->whereNull('weigh_in_locked_at')
-                ->update(['weigh_in_locked_at' => now(), 'weigh_in_by' => $userId]);
+                ->update(['weigh_in_locked_at' => now()]);
         });
     }
 
@@ -230,22 +233,28 @@ class WeighInService
      */
     public function statistics(Event $event, ?EventMatchCategory $category = null): array
     {
-        $query = AthleteMatchCategoryEntry::query()
-            ->whereBelongsTo($event)
-            ->whereHas('matchCategory', fn ($q) => $q->where('type', 'randori')->where('is_active', true));
+        $stats = DB::table('athlete_match_category_entries')
+            ->join('event_match_categories', 'athlete_match_category_entries.event_match_category_id', '=', 'event_match_categories.id')
+            ->where('athlete_match_category_entries.event_id', $event->id)
+            ->where('event_match_categories.type', 'randori')
+            ->where('event_match_categories.is_active', true)
+            ->when($category, fn ($q) => $q->where('athlete_match_category_entries.event_match_category_id', $category->id))
+            ->selectRaw("
+                count(*) as total,
+                count(case when athlete_match_category_entries.weigh_in_status = 'passed' then 1 end) as passed,
+                count(case when athlete_match_category_entries.weigh_in_status = 'overweight' then 1 end) as overweight,
+                count(case when athlete_match_category_entries.weigh_in_status = 'underweight' then 1 end) as underweight,
+                count(case when athlete_match_category_entries.weigh_in_status in ('disqualified', 'failed') then 1 end) as disqualified,
+                count(case when athlete_match_category_entries.weigh_in_status is null or athlete_match_category_entries.weigh_in_status = 'pending' then 1 end) as pending
+            ")
+            ->first();
 
-        if ($category) {
-            $query->where('event_match_category_id', $category->id);
-        }
-
-        $entries = $query->get(['id', 'weigh_in_status']);
-
-        $total = $entries->count();
-        $passed = $entries->where('weigh_in_status', 'passed')->count();
-        $overweight = $entries->where('weigh_in_status', 'overweight')->count();
-        $underweight = $entries->where('weigh_in_status', 'underweight')->count();
-        $disqualified = $entries->whereIn('weigh_in_status', ['disqualified', 'failed'])->count();
-        $pending = $entries->whereIn('weigh_in_status', ['pending', null])->count();
+        $total = (int) ($stats->total ?? 0);
+        $passed = (int) ($stats->passed ?? 0);
+        $overweight = (int) ($stats->overweight ?? 0);
+        $underweight = (int) ($stats->underweight ?? 0);
+        $disqualified = (int) ($stats->disqualified ?? 0);
+        $pending = (int) ($stats->pending ?? 0);
         $weighed = $total - $pending;
 
         return [

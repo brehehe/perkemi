@@ -78,13 +78,19 @@ class EmbuRefereeScoreService
                 ->lockForUpdate()
                 ->firstOrFail();
             $lockedMatch->loadMissing('matchCategory:id,name,type');
+            $expectedCount = $lockedMatch->metadata['embu_composition_count']
+                ?? $lockedMatch->matchCategory?->getEffectiveEmbuCompositionCount()
+                ?? 6;
+            $expectedTechniqueKeys = array_slice(self::TechniqueKeys, 0, $expectedCount);
+            $expectedTotalAspects = $expectedCount + count(self::ExpressionKeys);
+
             $normalizedScores = collect(self::AspectKeys)
                 ->mapWithKeys(fn (string $key): array => [
                     $key => array_key_exists($key, $aspectScores) && $aspectScores[$key] !== null && $aspectScores[$key] !== '' ? (int) $aspectScores[$key] : null,
                 ])
                 ->all();
             $completedItems = collect($normalizedScores)->filter(fn (?int $value): bool => $value !== null)->count();
-            $techniqueSubtotal = $this->subtotal($normalizedScores, self::TechniqueKeys);
+            $techniqueSubtotal = $this->subtotal($normalizedScores, $expectedTechniqueKeys);
             $expressionSubtotal = $this->subtotal($normalizedScores, self::ExpressionKeys);
             $categoryName = (string) $lockedMatch->matchCategory?->name;
             $existingChiefScore = $role === RefereeCourtRole::Chief && $violationPenalties === null
@@ -100,7 +106,7 @@ class EmbuRefereeScoreService
                     : $this->penaltyCatalog->normalize($violationPenalties, $categoryName))
                 : [];
             $violationPenalty = $this->penaltyCatalog->points($normalizedPenalties, $categoryName);
-            $resolvedStatus = $status === 'submitted' && $completedItems === count(self::AspectKeys)
+            $resolvedStatus = $status === 'submitted' && $completedItems >= $expectedTotalAspects
                 ? 'submitted'
                 : 'draft';
 
@@ -328,11 +334,14 @@ class EmbuRefereeScoreService
         $totals = $completedJudgeScores->pluck('total_score')->map(fn (string $score): float => (float) $score)->values()->all();
         $chiefJudgeScore = $completedJudgeScores->firstWhere('judge_number', RefereeCourtRole::Chief->judgeNumber());
         $penaltyState = $this->penaltyState->resolve($match, $chiefJudgeScore);
+        $match->loadMissing(['event', 'matchCategory.ageCategory']);
         $calculation = $this->calculator->calculate(
             $totals,
             $durationSeconds,
             (string) $match->matchCategory?->name,
             violationPenalty: $penaltyState['points'],
+            event: $match->event,
+            minAge: $match->matchCategory?->ageCategory?->min_age,
         );
 
         EmbuScore::query()->updateOrCreate(

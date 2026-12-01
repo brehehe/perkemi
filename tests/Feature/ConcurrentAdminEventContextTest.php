@@ -104,8 +104,10 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->component('Admin/Registration/Index')
             ->where('activeEvent.id', $selectedEvent->id)
             ->has('eventOptions', 2)
-            ->has('registrations.data', 1)
-            ->where('registrations.data.0.id', $selectedRegistration->id));
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $deferred) => $deferred
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $selectedRegistration->id)));
 
     $this->get('/admin/pendaftaran/nomor-pertandingan'.$query)
         ->assertOk()
@@ -115,10 +117,15 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->has('eventOptions', 2)
             ->has('registrations', 1)
             ->where('registration.id', $selectedRegistration->id)
-            ->has('categories', 1)
-            ->where('categories.0.id', $selectedCategory->id));
+            ->missing('categories')
+            ->loadDeferredProps('matchData', fn (Assert $data) => $data
+                ->has('categories', 0)
+                ->where('athletes.0.id', $selectedAthlete->id))
+            ->reloadOnly('allCategories', fn (Assert $options) => $options
+                ->has('allCategories', 1)
+                ->where('allCategories.0.id', $selectedCategory->id)));
 
-    $this->get('/admin/pendaftaran/verifikasi'.$query)
+    $this->get('/admin/pendaftaran/verifikasi'.$query.'&search=Malang')
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Registration/Verification')
@@ -126,8 +133,13 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->has('eventOptions', 2)
             ->has('athletes.data', 1)
             ->where('athletes.data.0.id', $selectedAthlete->id)
-            ->has('matchCategories', 1)
-            ->where('matchCategories.0.id', $selectedCategory->id));
+            ->where('stats.total_kenshi', 1)
+            ->where('stats.assigned', 0)
+            ->where('stats.unassigned', 1)
+            ->missing('matchCategories')
+            ->reloadOnly('matchCategories', fn (Assert $options) => $options
+                ->has('matchCategories', 1)
+                ->where('matchCategories.0.id', $selectedCategory->id)));
 
     $this->get('/admin/pertandingan/drawing'.$query)
         ->assertOk()
@@ -135,8 +147,10 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->component('Admin/Tournament/Drawing')
             ->where('activeEvent.id', $selectedEvent->id)
             ->has('events', 2)
-            ->has('categories', 1)
-            ->where('categories.0.id', $selectedCategory->id));
+            ->missing('drawingBoard')
+            ->loadDeferredProps('drawing-board', fn (Assert $deferred) => $deferred
+                ->has('drawingBoard.categories', 1)
+                ->where('drawingBoard.categories.0.id', $selectedCategory->id)));
 
     $this->get('/admin/pertandingan/jadwal'.$query)
         ->assertOk()
@@ -144,7 +158,9 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->component('Admin/Tournament/Schedule')
             ->where('activeEvent.id', $selectedEvent->id)
             ->has('events', 2)
-            ->has('matches', 0));
+            ->missing('scheduleBoard')
+            ->loadDeferredProps('schedule-board', fn (Assert $deferred) => $deferred
+                ->has('scheduleBoard.matches', 0)));
 
     $this->get('/admin/pertandingan/merge'.$query)
         ->assertOk()
@@ -152,8 +168,10 @@ test('all registration and tournament menus keep an explicitly selected concurre
             ->component('Admin/Tournament/Merge')
             ->where('activeEvent.id', $selectedEvent->id)
             ->has('events', 2)
-            ->has('categories', 1)
-            ->where('categories.0.id', $selectedCategory->id));
+            ->missing('mergeBoard')
+            ->loadDeferredProps('merge-board', fn (Assert $deferred) => $deferred
+                ->has('mergeBoard.categories', 1)
+                ->where('mergeBoard.categories.0.id', $selectedCategory->id)));
 
     $this->get('/admin/master/event/detail'.$query)
         ->assertOk()

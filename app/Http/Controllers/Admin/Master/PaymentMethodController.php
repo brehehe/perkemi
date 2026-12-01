@@ -19,9 +19,10 @@ class PaymentMethodController extends Controller
         $likeOperator = config('database.default') === 'pgsql' ? 'ilike' : 'like';
 
         $paymentMethods = PaymentMethod::query()
-            ->when($search, fn ($query) => $query->where('name', $likeOperator, "%{$search}%")->orWhere('provider', $likeOperator, "%{$search}%"))
+            ->when($search !== '', fn ($query) => $query->where('name', $likeOperator, "%{$search}%")->orWhere('provider', $likeOperator, "%{$search}%"))
             ->orderBy('order')
             ->orderBy('name')
+            ->orderBy('id')
             ->paginate(15)
             ->withQueryString();
 

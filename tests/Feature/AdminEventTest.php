@@ -3,6 +3,7 @@
 use App\Models\Event;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -35,7 +36,77 @@ test('admin master event index page can be rendered with complete props', functi
         ->has('activeEvent')
         ->where('activeEvent.name', 'Kejurnas Shorinji Kempo Antar Kota 2026')
         ->has('filters')
+        ->missing('homepageEventOptions')
+        ->reloadOnly('homepageEventOptions', fn (Assert $options) => $options
+            ->has('homepageEventOptions', 1)
+            ->where('homepageEventOptions.0.value', $event->id))
     );
+});
+
+test('event catalog refreshes the filtered list without resending summary or homepage settings', function () {
+    $user = User::factory()->create();
+    $matchingEvent = Event::create([
+        'name' => 'Kejurda Surabaya',
+        'slug' => 'catalog-surabaya',
+        'status' => 'open_registration',
+        'city' => 'Surabaya',
+        'venue' => 'GOR Surabaya',
+        'start_date' => '2026-10-24',
+        'end_date' => '2026-10-26',
+    ]);
+    Event::create([
+        'name' => 'Arsip Surabaya',
+        'slug' => 'catalog-arsip',
+        'status' => 'completed',
+        'city' => 'Surabaya',
+        'venue' => 'GOR Surabaya',
+        'start_date' => '2026-09-24',
+        'end_date' => '2026-09-26',
+    ]);
+    Event::create([
+        'name' => 'Kejurda Malang',
+        'slug' => 'catalog-malang',
+        'status' => 'open_registration',
+        'city' => 'Malang',
+        'venue' => 'GOR Malang',
+        'start_date' => '2026-10-24',
+        'end_date' => '2026-10-26',
+    ]);
+
+    $this->actingAs($user);
+    $url = route('admin.master.event.index', ['search' => 'Surabaya', 'status' => 'open_registration']);
+    $connection = DB::connection();
+    $connection->enableQueryLog();
+
+    try {
+        $connection->flushQueryLog();
+        $version = $this->get($url)->inertiaPage()['version'];
+        $fullQueryCount = count($connection->getQueryLog());
+
+        $connection->flushQueryLog();
+        $response = $this->get($url, [
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => $version,
+            'X-Inertia-Partial-Component' => 'Admin/Master/Event/Index',
+            'X-Inertia-Partial-Data' => 'events,filters',
+        ]);
+        $partialQueryCount = count($connection->getQueryLog());
+    } finally {
+        $connection->disableQueryLog();
+        $connection->flushQueryLog();
+    }
+
+    expect($partialQueryCount)->toBeLessThan($fullQueryCount);
+
+    $response->assertOk()
+        ->assertJsonCount(1, 'props.events.data')
+        ->assertJsonPath('props.events.data.0.id', $matchingEvent->id)
+        ->assertJsonPath('props.filters.search', 'Surabaya')
+        ->assertJsonPath('props.filters.status', 'open_registration')
+        ->assertJsonMissingPath('props.stats')
+        ->assertJsonMissingPath('props.activeEvent')
+        ->assertJsonMissingPath('props.homepageSettings')
+        ->assertJsonMissingPath('props.homepageEventOptions');
 });
 
 test('admin can create a concurrent active event with the same dates', function () {

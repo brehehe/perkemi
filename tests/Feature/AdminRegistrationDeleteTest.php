@@ -90,7 +90,7 @@ test('admin can delete a registration and cleanup related entries', function () 
         'payment_proof_path' => 'proofs/fake.pdf',
     ]);
 
-    Storage::disk('local')->put('proofs/fake.pdf', 'dummy content');
+    Storage::disk('public')->put('proofs/fake.pdf', 'dummy content');
 
     $response = $this->actingAs($admin)
         ->delete("http://kejurda-hapus-registrasi-2026.localhost/admin/pendaftaran/registrasi/{$registration->id}");
@@ -105,7 +105,7 @@ test('admin can delete a registration and cleanup related entries', function () 
     // Related match category entries and techniques should be removed
     expect(AthleteMatchCategoryEntry::where('event_id', $event->id)->where('athlete_id', $athlete->id)->exists())->toBeFalse();
     expect(EmbuTeamTechnique::where('event_id', $event->id)->where('contingent_id', $contingent->id)->exists())->toBeFalse();
-    expect(Storage::disk('local')->exists('proofs/fake.pdf'))->toBeFalse();
+    expect(Storage::disk('public')->exists('proofs/fake.pdf'))->toBeFalse();
 });
 
 test('cannot delete registration if match is already in progress or completed', function () {

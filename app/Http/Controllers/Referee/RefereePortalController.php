@@ -30,26 +30,27 @@ class RefereePortalController extends Controller
         $referee = $refereeIdentity->forEvent($user, $event);
         abort_unless($referee, 403, 'Akun login belum ditautkan ke master Wasit pada event ini.');
 
-        $event->load(['courts' => fn ($query) => $query->where('is_active', true)]);
+        $event->load(['courts' => fn ($query) => $query->where('is_active', true)->select('id', 'event_id', 'name', 'location')]);
         $courtNames = $event->courts->pluck('name', 'id');
         $courtLocations = $event->courts->pluck('location', 'id');
         $assignments = EventCourtAssignment::query()
             ->whereIn('event_court_id', $event->courts->modelKeys())
             ->where('staff_type', 'referee')
             ->where('staff_id', $referee->id)
-            ->get();
+            ->get(['event_court_id', 'role']);
         $courtAttendances = RefereeCourtAttendance::query()
             ->whereBelongsTo($event)
             ->where('referee_id', $referee->id)
+            ->whereIn('event_court_id', $assignments->pluck('event_court_id'))
             ->whereDate('attendance_date', now()->toDateString())
-            ->get()
+            ->get(['event_court_id', 'checked_in_at'])
             ->keyBy('event_court_id');
         $eventAttendance = RefereeAttendance::query()
             ->whereBelongsTo($event)
             ->whereBelongsTo($referee)
             ->whereDate('attendance_date', now()->toDateString())
             ->where('is_present', true)
-            ->first();
+            ->first(['checked_in_at']);
 
         $assignmentData = $assignments->map(function (EventCourtAssignment $assignment) use ($courtNames, $courtLocations, $courtAttendances, $eventAttendance): array {
             $attendance = $courtAttendances->get($assignment->event_court_id);
@@ -66,58 +67,64 @@ class RefereePortalController extends Controller
         })->values();
         $assignedCourtIds = $assignments->pluck('event_court_id');
 
-        // Hanya tampilkan pertandingan yang SEDANG DINILAI saat ini untuk menjaga integritas & menghindari konspirasi
-        $activeMatch = TournamentMatch::query()
-            ->whereBelongsTo($event)
-            ->whereIn('event_court_id', $assignedCourtIds)
-            ->where(function ($q) {
-                $q->where('status', 'in_progress')
-                    ->orWhere(function ($q2) {
-                        $q2->where('status', 'ready')
-                            ->whereIn('call_status', ['participants_called', 'officials_called', 'waiting']);
-                    });
-            })
-            ->with(['matchCategory:id,name,type', 'court:id,name'])
-            ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
-            ->orderByRaw('scheduled_start_at IS NULL')
-            ->orderBy('scheduled_start_at')
-            ->orderBy('match_sequence')
-            ->first();
+        $activeMatchData = function () use ($event, $assignedCourtIds): ?array {
+            $activeMatch = TournamentMatch::query()
+                ->whereBelongsTo($event)
+                ->whereIn('event_court_id', $assignedCourtIds)
+                ->where('is_bye', false)
+                ->where(fn ($matches) => $matches->whereNull('metadata->placeholder')->orWhere('metadata->placeholder', false))
+                ->where(function ($q) {
+                    $q->where('status', 'in_progress')
+                        ->orWhere(function ($q2) {
+                            $q2->where('status', 'ready')
+                                ->whereIn('call_status', ['participants_called', 'officials_called', 'waiting']);
+                        });
+                })
+                ->with(['matchCategory:id,name,type', 'court:id,name'])
+                ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
+                ->orderByRaw('scheduled_start_at IS NULL')
+                ->orderBy('scheduled_start_at')
+                ->orderBy('match_sequence')
+                ->orderBy('id')
+                ->first(['id', 'event_court_id', 'event_match_category_id', 'round_label', 'match_sequence',
+                    'participant_label', 'red_label', 'blue_label', 'scheduled_start_at', 'status']);
 
-        $activeMatchData = $activeMatch ? [
-            'id' => $activeMatch->id,
-            'court_id' => $activeMatch->event_court_id,
-            'court_name' => $activeMatch->court?->name,
-            'category_name' => $activeMatch->matchCategory?->name,
-            'category_type' => $activeMatch->matchCategory?->type,
-            'round_label' => $activeMatch->round_label,
-            'sequence' => $activeMatch->match_sequence,
-            'participant' => $activeMatch->participant_label ?: implode(' vs ', array_filter([$activeMatch->red_label, $activeMatch->blue_label])),
-            'scheduled_at' => $activeMatch->scheduled_start_at?->translatedFormat('d M Y, H:i'),
-            'status' => $activeMatch->status,
-            'status_label' => $activeMatch->status === 'in_progress' ? 'Sedang Berlangsung' : 'Siap Dinilai',
-            'scoring_url' => route('admin.arbitrase.scoring', [
-                'event_id' => $event->id,
+            return $activeMatch ? [
+                'id' => $activeMatch->id,
                 'court_id' => $activeMatch->event_court_id,
-            ], false),
-        ] : null;
+                'court_name' => $activeMatch->court?->name,
+                'category_name' => $activeMatch->matchCategory?->name,
+                'category_type' => $activeMatch->matchCategory?->type,
+                'round_label' => $activeMatch->round_label,
+                'sequence' => $activeMatch->match_sequence,
+                'participant' => $activeMatch->participant_label ?: implode(' vs ', array_filter([$activeMatch->red_label, $activeMatch->blue_label])),
+                'scheduled_at' => $activeMatch->scheduled_start_at?->translatedFormat('d M Y, H:i'),
+                'status' => $activeMatch->status,
+                'status_label' => $activeMatch->status === 'in_progress' ? 'Sedang Berlangsung' : 'Siap Dinilai',
+                'scoring_url' => route('admin.arbitrase.scoring', [
+                    'event_id' => $event->id,
+                    'court_id' => $activeMatch->event_court_id,
+                ], false),
+            ] : null;
+        };
 
-        // Data pertandingan yang SUDAH selesai dinilai oleh wasit ini
-        $evaluatedMatches = EmbuJudgeScore::query()
+        $submittedScores = EmbuJudgeScore::query()
             ->whereBelongsTo($event)
             ->whereBelongsTo($referee)
-            ->where('status', 'submitted')
+            ->where('status', 'submitted');
+        $evaluatedMatches = fn () => once(fn () => (clone $submittedScores)
             ->with([
                 'court:id,name',
                 'tournamentMatch:id,event_id,event_match_category_id,event_court_id,round_label,match_sequence,participant_label,metadata,participant_entry_id',
                 'tournamentMatch.matchCategory:id,name,type',
             ])
             ->latest('updated_at')
-            ->limit(30)
-            ->get()
+            ->latest('id')
+            ->limit(10)
+            ->get(['id', 'tournament_match_id', 'event_court_id', 'technique_subtotal', 'expression_subtotal', 'total_score', 'updated_at'])
             ->map(function (EmbuJudgeScore $score) use ($event, $participantDetails): array {
                 $match = $score->tournamentMatch;
-                $details = $match ? $participantDetails->forMatch($event, $match) : [];
+                $details = $match ? $participantDetails->forMatch($event, $match, includeTechniques: false) : [];
                 $athleteNames = ! empty($details['athletes'])
                     ? collect($details['athletes'])->pluck('name')->join(' · ')
                     : ($match?->participant_label ?? '—');
@@ -140,11 +147,11 @@ class RefereePortalController extends Controller
                     'evaluated_at' => $score->updated_at?->translatedFormat('d M Y, H:i') ?? '—',
                 ];
             })
-            ->values();
+            ->values());
 
         return Inertia::render('Referee/Portal', [
             'activeEvent' => $event->only(['id', 'name', 'slug', 'city', 'venue', 'start_date', 'end_date']),
-            'events' => $eventContext->accessibleEvents($request),
+            'events' => fn () => $eventContext->accessibleEvents($request),
             'referee' => [
                 'id' => $referee->id,
                 'name' => $referee->name,
@@ -160,8 +167,7 @@ class RefereePortalController extends Controller
             'assignments' => $assignmentData,
             'activeMatch' => $activeMatchData,
             'evaluatedMatches' => $evaluatedMatches,
-            // Fallback backward compatibility
-            'matches' => $evaluatedMatches,
+            'submittedCount' => fn () => (clone $submittedScores)->count(),
         ]);
     }
 }

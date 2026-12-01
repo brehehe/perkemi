@@ -10,6 +10,7 @@ use App\Services\Panitera\EventContext;
 use App\Services\WeighInService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -23,17 +24,37 @@ class WeighInController extends Controller
         $event = $eventContext->eventFor($request);
 
         $categories = $event->matchCategories()
+            ->select(['id', 'event_id', 'name', 'gender', 'type', 'min_weight', 'max_weight', 'weigh_in_locked_at'])
             ->where('type', 'randori')
             ->where('is_active', true)
+            ->whereHas('athleteEntries')
             ->orderBy('name')
             ->get();
 
         $selectedCategoryId = $request->string('category_id')->toString() ?: $categories->first()?->id;
-        $selectedCategory = $selectedCategoryId ? $categories->firstWhere('id', $selectedCategoryId) : null;
+        $selectedCategory = $selectedCategoryId && $selectedCategoryId !== 'all' ? $categories->firstWhere('id', $selectedCategoryId) : null;
+        abort_if($selectedCategoryId && $selectedCategoryId !== 'all' && $selectedCategory === null, 404);
 
         $entriesQuery = AthleteMatchCategoryEntry::query()
+            ->select([
+                'athlete_match_category_entries.id',
+                'athlete_match_category_entries.athlete_id',
+                'athlete_match_category_entries.event_id',
+                'athlete_match_category_entries.event_match_category_id',
+                'athlete_match_category_entries.actual_weight',
+                'athlete_match_category_entries.weigh_in_status',
+                'athlete_match_category_entries.weigh_in_notes',
+                'athlete_match_category_entries.weigh_in_at',
+                'athlete_match_category_entries.weigh_in_locked_at',
+                'athlete_match_category_entries.weigh_in_by',
+            ])
             ->whereBelongsTo($event)
-            ->with(['athlete.contingent', 'matchCategory', 'weighedBy:id,name']);
+            ->with([
+                'athlete:id,contingent_id,name,gender,kyu_dan,weight',
+                'athlete.contingent:id,name,city',
+                'matchCategory:id,name,min_weight,max_weight,weigh_in_locked_at',
+                'weighedBy:id,name',
+            ]);
 
         if ($selectedCategory) {
             $entriesQuery->where('event_match_category_id', $selectedCategory->id);
@@ -43,20 +64,22 @@ class WeighInController extends Controller
 
         if ($search = $request->string('search')->trim()->toString()) {
             $entriesQuery->where(function ($query) use ($search): void {
-                $query->whereHas('athlete', fn ($aq) => $aq->where('name', 'ilike', "%{$search}%"))
-                    ->orWhereHas('athlete.contingent', fn ($cq) => $cq->where('name', 'ilike', "%{$search}%"));
+                $query->whereHas('athlete', fn ($aq) => $aq->whereLike('name', "%{$search}%"))
+                    ->orWhereHas('athlete.contingent', fn ($cq) => $cq->whereLike('name', "%{$search}%"));
             });
         }
 
         if ($statusFilter = $request->string('status')->trim()->toString()) {
             if ($statusFilter === 'pending') {
                 $entriesQuery->where(fn ($q) => $q->whereNull('weigh_in_status')->orWhere('weigh_in_status', 'pending'));
+            } elseif ($statusFilter === 'disqualified') {
+                $entriesQuery->whereIn('weigh_in_status', ['disqualified', 'failed']);
             } else {
                 $entriesQuery->where('weigh_in_status', $statusFilter);
             }
         }
 
-        $entries = $entriesQuery->orderBy('event_match_category_id')->get()->map(function (AthleteMatchCategoryEntry $entry): array {
+        $entries = $entriesQuery->orderBy('event_match_category_id')->orderBy('id')->paginate(25)->withQueryString()->through(function (AthleteMatchCategoryEntry $entry): array {
             return [
                 'id' => $entry->id,
                 'athlete_id' => $entry->athlete_id,
@@ -81,9 +104,6 @@ class WeighInController extends Controller
             ];
         });
 
-        $categoryStats = $selectedCategory ? $weighInService->statistics($event, $selectedCategory) : null;
-        $overallStats = $weighInService->statistics($event);
-
         $activeEventData = [
             'id' => $event->id,
             'name' => $event->name,
@@ -98,7 +118,7 @@ class WeighInController extends Controller
         return Inertia::render('Admin/Tournament/WeighIn', [
             'activeEvent' => $activeEventData,
             'event' => $activeEventData,
-            'events' => $eventContext->accessibleEvents($request),
+            'events' => fn () => $eventContext->accessibleEvents($request),
             'categories' => $categories->map(fn (EventMatchCategory $cat) => [
                 'id' => $cat->id,
                 'name' => $cat->name,
@@ -117,9 +137,16 @@ class WeighInController extends Controller
                 'weigh_in_locked_at' => $selectedCategory->weigh_in_locked_at?->format('H:i d/m/Y'),
                 'is_locked' => (bool) $selectedCategory->weigh_in_locked_at,
             ] : null,
-            'entries' => $entries,
-            'categoryStats' => $categoryStats,
-            'overallStats' => $overallStats,
+            'entries' => $entries->items(),
+            'entriesPagination' => [
+                'current_page' => $entries->currentPage(),
+                'last_page' => $entries->lastPage(),
+                'total' => $entries->total(),
+                'from' => $entries->firstItem(),
+                'to' => $entries->lastItem(),
+            ],
+            'categoryStats' => fn () => $selectedCategory ? $weighInService->statistics($event, $selectedCategory) : null,
+            'overallStats' => fn () => $weighInService->statistics($event),
             'filters' => [
                 'event_id' => $event->id,
                 'category_id' => $selectedCategoryId,
@@ -127,37 +154,101 @@ class WeighInController extends Controller
                 'status' => $request->string('status')->toString(),
             ],
             'canManageWeighIn' => $eventContext->canManage($request, $event),
-            'isSuperOrAdmin' => (bool) $request->user()?->hasAnyRole(['Super Admin', 'Admin', 'Pertandingan']),
+            'isSuperOrAdmin' => $this->canUnlock($request),
         ]);
     }
 
     /**
      * Simpan / Perbarui hasil timbang badan atlet.
      */
-    public function update(Request $request, AthleteMatchCategoryEntry $entry, WeighInService $weighInService): RedirectResponse
+    public function update(Request $request, AthleteMatchCategoryEntry $entry, WeighInService $weighInService, EventContext $eventContext): RedirectResponse
     {
+        $this->ensureWeighInScope($request, $eventContext, $entry->event_id);
+        abort_unless($entry->matchCategory?->type === 'randori' && $entry->matchCategory->event_id === $entry->event_id, 404);
+
         $validated = $request->validate([
             'actual_weight' => ['required', 'numeric', 'min:20', 'max:200'],
             'weigh_in_notes' => ['nullable', 'string', 'max:500'],
             'force_override' => ['nullable', 'boolean'],
         ]);
 
+        $forceOverride = (bool) ($validated['force_override'] ?? false);
+        abort_if($forceOverride && ! $this->canUnlock($request), 403);
+
         $weighInService->recordWeighIn(
             $entry,
             (float) $validated['actual_weight'],
             $validated['weigh_in_notes'] ?? null,
             (string) $request->user()?->id,
-            (bool) ($validated['force_override'] ?? false),
+            $forceOverride,
         );
 
         return back()->with('success', 'Data timbang badan kenshi berhasil disimpan.');
     }
 
     /**
+     * Simpan sekaligus hasil timbang badan atlet (Batch Save).
+     */
+    public function batchUpdate(Request $request, WeighInService $weighInService, EventContext $eventContext): RedirectResponse
+    {
+        $validated = $request->validate([
+            'entries' => ['required', 'array', 'min:1'],
+            'entries.*.id' => ['required', 'uuid', 'distinct'],
+            'entries.*.actual_weight' => ['required', 'numeric', 'min:20', 'max:200'],
+            'entries.*.weigh_in_notes' => ['nullable', 'string', 'max:500'],
+            'entries.*.force_override' => ['nullable', 'boolean'],
+        ]);
+
+        $items = collect($validated['entries']);
+        $firstEntry = AthleteMatchCategoryEntry::query()->findOrFail($items->first()['id']);
+        $this->ensureWeighInScope($request, $eventContext, $firstEntry->event_id);
+
+        $entryModels = AthleteMatchCategoryEntry::query()
+            ->where('event_id', $firstEntry->event_id)
+            ->whereHas('matchCategory', fn ($query) => $query
+                ->where('event_id', $firstEntry->event_id)
+                ->where('type', 'randori'))
+            ->whereKey($items->pluck('id')->all())
+            ->get()
+            ->keyBy('id');
+
+        abort_unless($entryModels->count() === $items->count(), 404);
+        abort_if(! $this->canUnlock($request) && $items->contains(
+            fn (array $item): bool => (bool) ($item['force_override'] ?? false)
+        ), 403);
+
+        $userId = (string) $request->user()?->id;
+        DB::transaction(function () use ($items, $entryModels, $weighInService, $userId): void {
+            EventMatchCategory::query()
+                ->whereKey($entryModels->pluck('event_match_category_id')->unique()->all())
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['id']);
+
+            foreach ($items as $item) {
+                $weighInService->recordWeighIn(
+                    $entryModels->get($item['id']),
+                    (float) $item['actual_weight'],
+                    $item['weigh_in_notes'] ?? null,
+                    $userId,
+                    (bool) ($item['force_override'] ?? false),
+                );
+            }
+        });
+
+        $savedCount = $items->count();
+
+        return back()->with('success', "{$savedCount} data timbang badan kenshi berhasil disimpan sekaligus.");
+    }
+
+    /**
      * Kunci sesi penimbangan nomor pertandingan.
      */
-    public function lock(Request $request, EventMatchCategory $matchCategory, WeighInService $weighInService): RedirectResponse
+    public function lock(Request $request, EventMatchCategory $matchCategory, WeighInService $weighInService, EventContext $eventContext): RedirectResponse
     {
+        $this->ensureWeighInScope($request, $eventContext, $matchCategory->event_id);
+        abort_unless($matchCategory->type === 'randori', 404);
+
         $weighInService->lockCategory($matchCategory, (string) $request->user()?->id);
 
         return back()->with('success', "Sesi penimbangan kategori {$matchCategory->name} berhasil dikunci.");
@@ -166,10 +257,13 @@ class WeighInController extends Controller
     /**
      * Buka kunci sesi penimbangan nomor pertandingan.
      */
-    public function unlock(Request $request, EventMatchCategory $matchCategory, WeighInService $weighInService): RedirectResponse
+    public function unlock(Request $request, EventMatchCategory $matchCategory, WeighInService $weighInService, EventContext $eventContext): RedirectResponse
     {
+        $this->ensureWeighInScope($request, $eventContext, $matchCategory->event_id);
+        abort_unless($matchCategory->type === 'randori', 404);
+
         abort_unless(
-            $request->user()?->hasAnyRole(['Super Admin', 'Admin', 'Pertandingan']),
+            $this->canUnlock($request),
             403,
             'Hanya Super Admin, Admin, atau Koordinator Pertandingan yang berhak membuka kunci penimbangan.'
         );
@@ -182,8 +276,10 @@ class WeighInController extends Controller
     /**
      * Terapkan WO manual pada partai pertandingan akibat gagal timbang.
      */
-    public function walkover(Request $request, TournamentMatch $tournamentMatch, WeighInService $weighInService): RedirectResponse
+    public function walkover(Request $request, TournamentMatch $tournamentMatch, WeighInService $weighInService, EventContext $eventContext): RedirectResponse
     {
+        $this->ensureWeighInScope($request, $eventContext, $tournamentMatch->event_id);
+
         $validated = $request->validate([
             'corner' => ['required', 'in:red,blue'],
         ]);
@@ -204,11 +300,35 @@ class WeighInController extends Controller
     ): Response {
         $event = $eventContext->eventFor($request);
 
-        $category = $matchCategory ?? ($request->has('category_id') ? EventMatchCategory::find($request->input('category_id')) : null);
+        $categoryId = $request->string('category_id')->toString();
+        $category = $matchCategory;
+
+        if ($category === null && $categoryId !== '' && $categoryId !== 'all') {
+            $category = $event->matchCategories()->where('type', 'randori')->whereKey($categoryId)->firstOrFail();
+        }
+
+        abort_if($category && ($category->event_id !== $event->id || $category->type !== 'randori'), 404);
 
         $entriesQuery = AthleteMatchCategoryEntry::query()
+            ->select([
+                'athlete_match_category_entries.id',
+                'athlete_match_category_entries.athlete_id',
+                'athlete_match_category_entries.event_id',
+                'athlete_match_category_entries.event_match_category_id',
+                'athlete_match_category_entries.actual_weight',
+                'athlete_match_category_entries.weigh_in_status',
+                'athlete_match_category_entries.weigh_in_notes',
+                'athlete_match_category_entries.weigh_in_at',
+                'athlete_match_category_entries.weigh_in_locked_at',
+                'athlete_match_category_entries.weigh_in_by',
+            ])
             ->whereBelongsTo($event)
-            ->with(['athlete.contingent', 'matchCategory', 'weighedBy:id,name']);
+            ->with([
+                'athlete:id,contingent_id,name,gender,kyu_dan,weight',
+                'athlete.contingent:id,name,city',
+                'matchCategory:id,name,min_weight,max_weight,weigh_in_locked_at',
+                'weighedBy:id,name',
+            ]);
 
         if ($category) {
             $entriesQuery->where('event_match_category_id', $category->id);
@@ -257,5 +377,21 @@ class WeighInController extends Controller
             'printed_at' => now()->translatedFormat('d F Y H:i:s'),
             'printed_by' => $request->user()?->name ?? 'Panitia Pelaksana',
         ]);
+    }
+
+    private function ensureWeighInScope(Request $request, EventContext $eventContext, string $targetEventId): void
+    {
+        if ($request->input('event_id') === null) {
+            $request->merge(['event_id' => $targetEventId]);
+        }
+
+        $event = $eventContext->eventFor($request);
+        abort_unless($event->id === $targetEventId, 404);
+        $eventContext->ensureCanManage($request, $event);
+    }
+
+    private function canUnlock(Request $request): bool
+    {
+        return (bool) $request->user()?->hasAnyRole(['Super Admin', 'Admin', 'Pertandingan']);
     }
 }

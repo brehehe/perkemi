@@ -1,3 +1,4 @@
+import MasterListSearch, { useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -10,7 +11,7 @@ export default function FieldCoordinatorIndex({
     filters = { search: '' },
     auth = {},
 }) {
-    const [search, setSearch] = useState(filters.search || '');
+    const list = useMasterList({ url: '/admin/master/field-coordinator', only: ['fieldCoordinators'], appliedSearch: filters.search });
     const [editing, setEditing] = useState(null);
     const [deleting, setDeleting] = useState(null);
     const [isOpen, setIsOpen] = useState(false);
@@ -75,11 +76,6 @@ export default function FieldCoordinatorIndex({
             : form.post('/admin/master/field-coordinator', options);
     };
 
-    const applySearch = (event) => {
-        event.preventDefault();
-        router.get('/admin/master/field-coordinator', { search }, { preserveState: true, replace: true });
-    };
-
     return (
         <AdminLayout auth={auth} title="Koordinator Lapangan">
             <Head title="Koordinator Lapangan - Smart Perkemi" />
@@ -120,20 +116,12 @@ export default function FieldCoordinatorIndex({
                 {/* ════ TABLE CONTAINER & SEARCH BAR ════ */}
                 <div className="overflow-hidden rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <form onSubmit={applySearch} className="w-full sm:max-w-sm">
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder="Cari nama koordinator atau wilayah..."
-                                iconLeft={<i className="fa-solid fa-magnifying-glass" />}
-                                clearable
-                                onClear={() => {
-                                    setSearch('');
-                                    router.get('/admin/master/field-coordinator', { search: '' }, { preserveState: true, replace: true });
-                                }}
-                                size="sm"
-                            />
-                        </form>
+                        <MasterListSearch
+                            list={list}
+                            label="Cari koordinator lapangan"
+                            placeholder="Cari nama koordinator atau wilayah..."
+                            applySearch={(search) => list.visit({ search })}
+                        />
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <strong className="text-slate-900 dark:text-white">{fieldCoordinators.total || 0}</strong> koordinator terdaftar
                         </span>
@@ -141,7 +129,7 @@ export default function FieldCoordinatorIndex({
 
                     {fieldCoordinators.data?.length ? (
                         <>
-                            <TableContainer ariaLabel="Tabel master data koordinator lapangan">
+                            <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel master data koordinator lapangan">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
                                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-[#ede9e1] dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-bold tracking-wider">
@@ -223,15 +211,16 @@ export default function FieldCoordinatorIndex({
                             <Pagination
                                 pagination={fieldCoordinators}
                                 label="koordinator"
-                                onPageChange={(page) => router.get('/admin/master/field-coordinator', { search, page }, { preserveState: true })}
+                                disabled={list.pendingQuery !== null}
+                                onPageChange={(page) => list.visit({ ...filters, page }, { replace: false })}
                             />
                         </>
                     ) : (
                         <div className="p-8">
                             <EmptyState
-                                title="Belum ada koordinator lapangan"
-                                description="Tambahkan koordinator lapangan agar dapat ditugaskan mengawasi dan mengendalikan court turnamen."
-                                action={<Button onClick={startCreate}>Tambah Koordinator Baru</Button>}
+                                title={filters.search ? 'Tidak ada hasil pencarian' : 'Belum ada koordinator lapangan'}
+                                description={filters.search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan koordinator lapangan agar dapat ditugaskan mengawasi dan mengendalikan court turnamen.'}
+                                action={filters.search ? <Button onClick={() => { list.setSearch(''); list.visit({ search: '' }); }}>Hapus pencarian</Button> : <Button onClick={startCreate}>Tambah Koordinator Baru</Button>}
                             />
                         </div>
                     )}

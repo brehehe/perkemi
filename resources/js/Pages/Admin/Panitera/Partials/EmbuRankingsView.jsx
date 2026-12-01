@@ -9,9 +9,11 @@ function JudgeScores({ score }) {
     const minIndex = usesTrimmedScore ? score.judge_scores.indexOf(Math.min(...score.judge_scores)) : -1;
     const maxIndex = usesTrimmedScore ? score.judge_scores.lastIndexOf(Math.max(...score.judge_scores)) : -1;
 
+    const indices = score.judge_scores && score.judge_scores.length === 3 ? [0, 1, 2] : [0, 1, 2, 3, 4];
+
     return (
         <div className="flex flex-wrap gap-1">
-            {[0, 1, 2, 3, 4].map((index) => {
+            {indices.map((index) => {
                 const value = score.judge_scores?.[index];
                 const judgeNumber = score.judge_numbers?.[index] || index + 1;
                 const hasScore = value !== undefined && value !== null && value !== '';

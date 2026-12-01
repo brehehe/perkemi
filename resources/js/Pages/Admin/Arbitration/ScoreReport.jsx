@@ -1,5 +1,8 @@
+import Pagination from '@/Components/UI/Navigation/Pagination';
 import Tabs from '@/Components/UI/Navigation/Tabs';
 import Modal from '@/Components/UI/Overlays/Modal';
+import Badge from '@/Components/UI/Elements/Badge';
+import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import { Button, Input } from '@/Components/UI';
 import AdminLayout from '@/Layouts/AdminLayout';
 import EmbuTiebreakPanel from '@/Components/Tiebreak/EmbuTiebreakPanel';
@@ -18,9 +21,23 @@ const scoreLabels = {
 const formatScore = (value) => Number(value || 0).toFixed(Number(value || 0) % 1 === 0 ? 0 : 2);
 
 function SummaryCard({ icon, label, value, helper, tone = 'slate' }) {
-    const tones = { slate: 'bg-slate-100 text-slate-700', emerald: 'bg-emerald-50 text-emerald-700', amber: 'bg-amber-50 text-amber-700', blue: 'bg-blue-50 text-blue-700' };
+    const tones = {
+        slate: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
+        emerald: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400',
+        amber: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400',
+        blue: 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400',
+    };
 
-    return <article className="rounded-2xl border border-[#e5ded4] bg-white p-4 shadow-sm sm:p-5"><span className={`flex h-10 w-10 items-center justify-center rounded-xl ${tones[tone]}`}><i className={`fa-solid ${icon}`} aria-hidden="true" /></span><p className="mt-4 text-xs font-semibold text-[#766e66]">{label}</p><p className="mt-1 text-2xl font-black text-[#17120f]">{value}</p><p className="mt-1 text-xs text-[#958c83]">{helper}</p></article>;
+    return (
+        <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs sm:p-5">
+            <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${tones[tone]}`}>
+                <i className={`fa-solid ${icon}`} aria-hidden="true" />
+            </span>
+            <p className="mt-4 text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</p>
+            <p className="mt-1 text-2xl font-black text-slate-900 dark:text-white">{value}</p>
+            <p className="mt-1 text-xs text-slate-400">{helper}</p>
+        </article>
+    );
 }
 
 function DetailButton({ score, onDetail }) {
@@ -56,10 +73,36 @@ function ScoreDetail({ score }) {
 export default function ScoreReport({ activeEvent, events = [], filters = {}, summary = {}, scores = {}, embuTies = [], courtFilter = null }) {
     const [search, setSearch] = useState(filters.search || '');
     const [detail, setDetail] = useState(null);
+    const [filtering, setFiltering] = useState(false);
+    const [filterError, setFilterError] = useState('');
     const activeStatus = filters.status || 'all';
     const activeType = filters.type || 'embu';
     const history = scores.data || [];
-    const visitFilters = (next = {}) => router.get('/admin/arbitrase/scoring', { event_id: activeEvent?.id, search, status: activeStatus, type: activeType, court_id: courtFilter?.id, ...next }, { preserveScroll: true, preserveState: true, replace: true });
+    const exportHref = `/admin/arbitrase/scoring/export?event_id=${encodeURIComponent(activeEvent?.id || '')}&type=${activeType}`;
+    useEffect(() => setSearch(filters.search || ''), [activeEvent?.id, filters.search]);
+
+    const visitFilters = (next = {}) => {
+        if (filtering) return;
+        const fail = () => { setFilterError('Laporan nilai belum dapat dimuat. Coba lagi.'); return false; };
+        router.get('/admin/arbitrase/scoring', {
+            event_id: activeEvent?.id,
+            search: filters.search || undefined,
+            status: activeStatus,
+            type: activeType,
+            court_id: courtFilter?.id,
+            ...next,
+        }, {
+            only: ['scores', 'filters', 'summary', 'courtFilter'],
+            preserveScroll: true,
+            preserveState: true,
+            replace: true,
+            showProgress: false,
+            onStart: () => { setFilterError(''); setFiltering(true); },
+            onNetworkError: fail,
+            onHttpException: (response) => response.status >= 500 ? fail() : undefined,
+            onFinish: () => setFiltering(false),
+        });
+    };
     const statusTabs = [{ key: 'all', label: 'Semua Nilai', count: summary.total ?? 0 }, { key: 'submitted', label: activeType === 'embu' ? 'Sudah Dikirim' : 'Sudah Disahkan', count: summary.submitted ?? 0 }, { key: 'draft', label: 'Draft', count: summary.drafts ?? 0 }];
 
     useEffect(() => {
@@ -83,45 +126,161 @@ export default function ScoreReport({ activeEvent, events = [], filters = {}, su
         };
     }, [activeEvent?.id]);
 
-    return <AdminLayout title="Laporan Hasil Penilaian"><Head title="Laporan Hasil Penilaian | Smart Perkemi" /><div className="space-y-5 pb-8 sm:space-y-6"><section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl sm:p-6"><div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" /><div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between"><div className="max-w-3xl"><p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#e1b94e]"><i className="fa-solid fa-chart-column" aria-hidden="true" /> Arbitrase & Wasit</p><h1 className="mt-2 text-2xl font-bold md:text-3xl">Laporan Hasil Penilaian</h1><p className="mt-2 text-sm leading-6 text-white/70">Nilai Embu per Wasit dan hasil Randori lengkap dengan atlet, teknik, rincian skor, serta tanda tangan.</p></div></div></section>
+    return (
+        <AdminLayout title="Laporan Hasil Penilaian">
+            <Head title="Laporan Hasil Penilaian | Smart Perkemi" />
+            <div className="space-y-5 pb-8 sm:space-y-6">
+                {/* Perkemi Standard Page Header */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                            <Badge variant="gold" size="sm" dot>
+                                Arbitrase & Wasit
+                            </Badge>
+                            {activeEvent && (
+                                <>
+                                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                        {activeEvent.name}
+                                    </span>
+                                </>
+                            )}
+                            {activeEvent?.city && (
+                                <span className="text-xs text-slate-400">
+                                    · {activeEvent.city}
+                                </span>
+                            )}
+                        </div>
 
-    {courtFilter && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/80 p-4 text-xs">
-            <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950 font-black text-sm">
-                    <i className="fa-solid fa-filter" />
-                </span>
-                <div>
-                    <p className="font-bold text-amber-950 text-sm">
-                        Filter Meja Aktif: {courtFilter.name}
-                        {courtFilter.category_name && ` · ${courtFilter.category_name}`}
-                        {courtFilter.round_label && ` (${courtFilter.round_label})`}
-                    </p>
-                    <p className="text-amber-800 mt-0.5">
-                        Menampilkan rekaman nilai sesuai nomor pertandingan dan babak / pool yang sedang aktif pada meja ini.
-                    </p>
+                        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Laporan Hasil Penilaian
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                            Nilai Embu per Wasit dan hasil Randori lengkap dengan atlet, teknik, rincian skor, serta tanda tangan.
+                        </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <Button
+                            as="a"
+                            key={exportHref}
+                            href={exportHref}
+                            pill
+                            variant="primary"
+                            size="md"
+                            iconLeft={<i className="fa-solid fa-file-excel text-xs" />}
+                        >
+                            Excel Seluruh Event
+                        </Button>
+                        <ActionMenuDropdown
+                            label="Menu Aksi"
+                            theme="dark"
+                            menuHeader="Aksi Penilaian"
+                            icon={<i className="fa-solid fa-sliders text-xs text-white" />}
+                            items={[
+                                {
+                                    label: 'Evaluasi & Anti-Bias Wasit',
+                                    description: 'Analisis deviasi skor wasit dan deteksi anomali',
+                                    icon: <i className="fa-solid fa-scale-unbalanced text-amber-500" />,
+                                    href: `/admin/arbitrase/evaluasi?event_id=${encodeURIComponent(activeEvent?.id || '')}`,
+                                    isLink: true,
+                                    tone: 'gold',
+                                },
+                                {
+                                    label: 'Penugasan Court & Wasit',
+                                    description: 'Atur susunan court wasit dan absensi barcode',
+                                    icon: <i className="fa-solid fa-user-shield text-blue-500" />,
+                                    href: `/admin/pertandingan/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'blue',
+                                },
+                                {
+                                    label: 'Data Wasit Event',
+                                    description: 'Kelola roster dan tingkatan lisensi wasit',
+                                    icon: <i className="fa-solid fa-users text-emerald-500" />,
+                                    href: `/admin/arbitrase/wasit?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'emerald',
+                                },
+                                { divider: true },
+                                {
+                                    label: 'Bagan Drawing',
+                                    description: 'Buka bagan pertandingan event',
+                                    icon: <i className="fa-solid fa-sitemap text-slate-400" />,
+                                    href: `/admin/pertandingan/drawing?event_id=${activeEvent?.id || ''}`,
+                                    isLink: true,
+                                    tone: 'default',
+                                },
+                            ]}
+                        />
+                    </div>
                 </div>
+
+                {courtFilter && (
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/80 p-4 text-xs">
+                        <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950 font-black text-sm">
+                                <i className="fa-solid fa-filter" />
+                            </span>
+                            <div>
+                                <p className="font-bold text-amber-950 text-sm">
+                                    Filter Meja Aktif: {courtFilter.name}
+                                    {courtFilter.category_name && ` · ${courtFilter.category_name}`}
+                                    {courtFilter.round_label && ` (${courtFilter.round_label})`}
+                                </p>
+                                <p className="text-amber-800 mt-0.5">
+                                    Menampilkan rekaman nilai sesuai nomor pertandingan dan babak / pool yang sedang aktif pada meja ini.
+                                </p>
+                            </div>
+                        </div>
+                        <Link
+                            href={`/admin/arbitrase/scoring?event_id=${encodeURIComponent(activeEvent?.id || '')}&type=${activeType}`}
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 shadow-2xs hover:bg-amber-100/50 shrink-0"
+                        >
+                            <i className="fa-solid fa-xmark text-amber-600" />
+                            Tampilkan Semua Nilai Event
+                        </Link>
+                    </div>
+                )}
+
+                {embuTies && embuTies.length > 0 && (
+                    <EmbuTiebreakPanel ties={embuTies} isArbitration={true} />
+                )}
+
+                <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4"><SummaryCard icon="fa-clipboard-list" label={`Nilai ${activeType === 'embu' ? 'Embu' : 'Randori'}`} value={summary.total ?? 0} helper="seluruh rekaman" /><SummaryCard icon="fa-circle-check" label="Sudah Resmi" value={summary.submitted ?? 0} helper="dikirim / disahkan" tone="emerald" /><SummaryCard icon="fa-pen-ruler" label="Draft" value={summary.drafts ?? 0} helper="belum final" tone="amber" /><SummaryCard icon="fa-user-shield" label={activeType === 'embu' ? 'Wasit Menilai' : 'Panitera Menginput'} value={summary.actors ?? 0} helper="petugas unik" tone="blue" /></section>
+
+                <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs sm:p-5">
+                    <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                        <Tabs
+                            tabs={[
+                                { key: 'embu', label: 'Embu', count: summary.embu ?? 0, icon: <i className="fa-solid fa-ranking-star" aria-hidden="true" /> },
+                                { key: 'randori', label: 'Randori', count: summary.randori ?? 0, icon: <i className="fa-solid fa-hand-fist" aria-hidden="true" /> }
+                            ]}
+                            activeTab={activeType}
+                            onChange={(type) => visitFilters({ type, status: 'all', page: 1 })}
+                            variant="boxed"
+                        />
+                    </div>
+                    <div className="mt-4">
+                        <Tabs tabs={statusTabs} activeTab={activeStatus} onChange={(status) => visitFilters({ status, page: 1 })} variant="pills" />
+                    </div>
+                    <form onSubmit={(event) => { event.preventDefault(); visitFilters({ search, page: 1 }); }} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">Klik detail untuk melihat rincian dan tanda tangan; tombol cetak dapat disimpan sebagai PDF.</p>
+                        <div className="flex w-full gap-2 sm:w-auto">
+                            <Input type="search" aria-label="Cari laporan skor" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari Wasit, peserta, kategori, court..." iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />} size="sm" clearable onClear={() => { setSearch(''); visitFilters({ search: '', page: 1 }); }} containerClassName="min-w-0 flex-1 sm:w-80" />
+                            <Button type="submit" data-viewer-allowed variant="dark" size="sm">Cari</Button>
+                        </div>
+                    </form>
+                </section>
+
+                {filtering && <p role="status" className="text-sm text-slate-600 dark:text-slate-400">Memperbarui laporan nilai…</p>}
+                {filterError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{filterError}</p>}
+                {history.length ? <section className="space-y-4" inert={filtering} aria-busy={filtering}>{history.map((score) => activeType === 'randori' ? <RandoriScoreCard key={score.id} score={score} onDetail={setDetail} /> : <EmbuScoreCard key={score.id} score={score} onDetail={setDetail} />)}</section> : <section className="rounded-2xl border border-dashed border-[#d8d0c5] bg-white px-5 py-14 text-center shadow-sm"><span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f5efe5] text-2xl text-[#b8872d]"><i className="fa-solid fa-clipboard-check" aria-hidden="true" /></span><h2 className="mt-4 text-lg font-bold">Belum ada hasil {activeType === 'embu' ? 'Embu' : 'Randori'}</h2><p className="mx-auto mt-2 max-w-lg text-sm text-[#7a746e]">{filters.search || activeStatus !== 'all' || courtFilter ? 'Ubah filter untuk melihat penilaian lain.' : 'Rekaman akan muncul setelah penilaian disimpan.'}</p></section>}
+
+                <Pagination pagination={scores} label="nilai" disabled={filtering} onPageChange={(page) => visitFilters({ page })} />
             </div>
-            <Link
-                href={`/admin/arbitrase/scoring?event_id=${encodeURIComponent(activeEvent?.id || '')}&type=${activeType}`}
-                className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 shadow-2xs hover:bg-amber-100/50 shrink-0"
-            >
-                <i className="fa-solid fa-xmark text-amber-600" />
-                Tampilkan Semua Nilai Event
-            </Link>
-        </div>
-    )}
 
-    {embuTies && embuTies.length > 0 && (
-        <EmbuTiebreakPanel ties={embuTies} isArbitration={true} />
-    )}
-
-    <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4"><SummaryCard icon="fa-clipboard-list" label={`Nilai ${activeType === 'embu' ? 'Embu' : 'Randori'}`} value={summary.total ?? 0} helper="seluruh rekaman" /><SummaryCard icon="fa-circle-check" label="Sudah Resmi" value={summary.submitted ?? 0} helper="dikirim / disahkan" tone="emerald" /><SummaryCard icon="fa-pen-ruler" label="Draft" value={summary.drafts ?? 0} helper="belum final" tone="amber" /><SummaryCard icon="fa-user-shield" label={activeType === 'embu' ? 'Wasit Menilai' : 'Panitera Menginput'} value={summary.actors ?? 0} helper="petugas unik" tone="blue" /></section>
-
-    <section className="rounded-2xl border border-[#e5ded4] bg-white p-4 shadow-sm sm:p-5"><div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"><Tabs tabs={[{ key: 'embu', label: 'Embu', count: summary.embu ?? 0, icon: <i className="fa-solid fa-ranking-star" aria-hidden="true" /> }, { key: 'randori', label: 'Randori', count: summary.randori ?? 0, icon: <i className="fa-solid fa-hand-fist" aria-hidden="true" /> }]} activeTab={activeType} onChange={(type) => visitFilters({ type, status: 'all', page: 1 })} variant="boxed" /><div className="flex flex-wrap items-center gap-2"><Link href={`/admin/arbitrase/evaluasi?event_id=${encodeURIComponent(activeEvent?.id || '')}`} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#ded6cb] bg-white px-4 text-sm font-bold text-[#17120f] shadow-sm hover:bg-[#f7f4ef]"><i className="fa-solid fa-scale-unbalanced text-[#b92f24]" aria-hidden="true" />Evaluasi Anti-Bias</Link><a href={`/admin/arbitrase/scoring/export?event_id=${encodeURIComponent(activeEvent?.id || '')}&type=${activeType}`} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800"><i className="fa-solid fa-file-excel" aria-hidden="true" />Export Excel</a></div></div><div className="mt-4"><Tabs tabs={statusTabs} activeTab={activeStatus} onChange={(status) => visitFilters({ status, page: 1 })} variant="pills" /></div><form onSubmit={(event) => { event.preventDefault(); visitFilters({ search, page: 1 }); }} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs leading-5 text-[#7a746e]">Klik detail untuk melihat rincian dan tanda tangan; tombol cetak dapat disimpan sebagai PDF.</p><div className="flex w-full gap-2 sm:w-auto"><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari Wasit, peserta, kategori, court..." iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />} size="sm" clearable onClear={() => { setSearch(''); visitFilters({ search: '', page: 1 }); }} containerClassName="min-w-0 flex-1 sm:w-80" /><Button type="submit" variant="dark" size="sm">Cari</Button></div></form></section>
-
-    {history.length ? <section className="space-y-4">{history.map((score) => activeType === 'randori' ? <RandoriScoreCard key={score.id} score={score} onDetail={setDetail} /> : <EmbuScoreCard key={score.id} score={score} onDetail={setDetail} />)}</section> : <section className="rounded-2xl border border-dashed border-[#d8d0c5] bg-white px-5 py-14 text-center shadow-sm"><span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f5efe5] text-2xl text-[#b8872d]"><i className="fa-solid fa-clipboard-check" aria-hidden="true" /></span><h2 className="mt-4 text-lg font-bold">Belum ada hasil {activeType === 'embu' ? 'Embu' : 'Randori'}</h2><p className="mx-auto mt-2 max-w-lg text-sm text-[#7a746e]">Rekaman akan muncul setelah penilaian mulai disimpan.</p></section>}
-
-    {scores.last_page > 1 && <nav aria-label="Navigasi halaman laporan" className="flex items-center justify-between gap-3 rounded-2xl border border-[#e5ded4] bg-white p-3 shadow-sm sm:p-4">{scores.prev_page_url ? <Link href={scores.prev_page_url} preserveScroll className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#ded6cb] px-4 text-sm font-bold"><i className="fa-solid fa-arrow-left" aria-hidden="true" /> Sebelumnya</Link> : <span />}<span className="text-xs font-semibold text-[#766e66]">Halaman {scores.current_page} dari {scores.last_page}</span>{scores.next_page_url ? <Link href={scores.next_page_url} preserveScroll className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#ded6cb] px-4 text-sm font-bold">Berikutnya <i className="fa-solid fa-arrow-right" aria-hidden="true" /></Link> : <span />}</nav>}
-    </div><Modal isOpen={Boolean(detail)} onClose={() => setDetail(null)} title={detail?.type === 'randori' ? 'Detail Hasil Randori' : 'Detail Nilai Embu per Wasit'} subtitle={detail ? `${detail.category_name || ''} · Partai #${detail.sequence || '-'}` : ''} size="4xl" footer={<><a href={detail?.print_url || '#'} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#17120f] px-4 text-sm font-bold text-white"><i className="fa-solid fa-print" aria-hidden="true" />Cetak / PDF</a><Button type="button" variant="outline" onClick={() => setDetail(null)}>Tutup</Button></>}><ScoreDetail score={detail} /></Modal></AdminLayout>;
+            <Modal isOpen={Boolean(detail)} onClose={() => setDetail(null)} title={detail?.type === 'randori' ? 'Detail Hasil Randori' : 'Detail Nilai Embu per Wasit'} subtitle={detail ? `${detail.category_name || ''} · Partai #${detail.sequence || '-'}` : ''} size="4xl" footer={<><a href={detail?.print_url || '#'} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#17120f] px-4 text-sm font-bold text-white"><i className="fa-solid fa-print" aria-hidden="true" />Cetak / PDF</a><Button type="button" variant="outline" onClick={() => setDetail(null)}>Tutup</Button></>}><ScoreDetail score={detail} /></Modal>
+        </AdminLayout>
+    );
 }

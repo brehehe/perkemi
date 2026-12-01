@@ -30,15 +30,7 @@ class PaniteraTimerController extends Controller
         $event = $context->eventFor($request);
         abort_unless($eventCourt->event_id === $event->id, 404);
         $access->ensureCourtIsAccessible($request, $event, $eventCourt);
-        $match = TournamentMatch::query()
-            ->whereBelongsTo($event)
-            ->whereBelongsTo($eventCourt, 'court')
-            ->where('is_bye', false)
-            ->whereIn('status', ['ready', 'in_progress'])
-            ->with('matchCategory:id,name,type')
-            ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
-            ->orderByDesc('called_at')
-            ->first();
+        $match = $state->courtMatch($event, $eventCourt, $request->string('match_id')->toString());
 
         return $state->response($request, $match, $event->id, $eventCourt->id, $observedAt);
     }

@@ -4,20 +4,21 @@ namespace App\Http\Controllers\Admin\Arbitration;
 
 use App\Http\Controllers\Controller;
 use App\Models\Event;
+use App\Services\Referee\ArbitrationEventScope;
 use App\Services\Referee\RefereeEvaluationService;
 use App\Services\Reports\ReportWorkbook;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
-use Illuminate\Support\Collection;
-use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class ArbitrationEvaluationController extends Controller
 {
+    public function __construct(private ArbitrationEventScope $eventScope) {}
+
     public function index(Request $request, RefereeEvaluationService $evaluationService): Response
     {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($event instanceof Event, 404, 'Event belum tersedia.');
 
         $search = $request->string('search')->trim()->toString();
@@ -33,7 +34,7 @@ class ArbitrationEvaluationController extends Controller
 
         return Inertia::render('Admin/Arbitration/Evaluation', [
             'activeEvent' => $event->only(['id', 'name', 'city', 'venue']),
-            'events' => $this->eventOptions($request),
+            'events' => fn () => $this->eventScope->options($request),
             'filters' => [
                 'search' => $search,
                 'certification' => $certification,
@@ -63,7 +64,7 @@ class ArbitrationEvaluationController extends Controller
         RefereeEvaluationService $evaluationService,
         ReportWorkbook $workbook,
     ): HttpResponse {
-        $event = $this->eventForRequest($request);
+        $event = $this->eventScope->resolve($request);
         abort_unless($event instanceof Event, 404, 'Event belum tersedia.');
 
         $data = $evaluationService->evaluate($event, [
@@ -135,61 +136,5 @@ class ArbitrationEvaluationController extends Controller
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Content-Disposition' => 'attachment; filename="'.$workbook->filename('Evaluasi Wasit Anti-Bias', $event->name).'"',
         ]);
-    }
-
-    private function eventForRequest(Request $request): ?Event
-    {
-        $tenantEvent = $request->attributes->get('tenantEvent');
-        $requestedEventId = $this->requestedEventId($request);
-
-        if ($tenantEvent instanceof Event) {
-            abort_if($requestedEventId !== null && $requestedEventId !== $tenantEvent->id, 404);
-
-            return $tenantEvent;
-        }
-
-        if ($requestedEventId !== null) {
-            return Event::query()->findOrFail($requestedEventId);
-        }
-
-        return Event::query()->where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
-            ?? Event::query()->orderByDesc('start_date')->orderByDesc('id')->first();
-    }
-
-    private function requestedEventId(Request $request): ?string
-    {
-        $eventId = $request->input('event_id');
-        abort_unless($eventId === null || is_string($eventId), 404, 'Event tidak ditemukan.');
-
-        $eventId = trim((string) $eventId);
-        if ($eventId === '' || $eventId === 'all') {
-            return null;
-        }
-
-        abort_unless(Str::isUuid($eventId), 404, 'Event tidak ditemukan.');
-
-        return $eventId;
-    }
-
-    /** @return Collection<int, array<string, mixed>> */
-    private function eventOptions(Request $request): Collection
-    {
-        $tenantEvent = $request->attributes->get('tenantEvent');
-        $events = $tenantEvent instanceof Event
-            ? Event::query()->whereKey($tenantEvent->id)
-            : Event::query();
-
-        return $events
-            ->orderByDesc('is_active')
-            ->orderByDesc('start_date')
-            ->get(['id', 'name', 'city', 'start_date', 'end_date', 'status', 'is_active'])
-            ->map(fn (Event $event): array => [
-                'id' => $event->id,
-                'name' => $event->name,
-                'city' => $event->city,
-                'date_label' => $event->start_date?->translatedFormat('d M Y').' – '.$event->end_date?->translatedFormat('d M Y'),
-                'status_label' => $event->status->label(),
-                'is_active' => (bool) $event->is_active,
-            ]);
     }
 }

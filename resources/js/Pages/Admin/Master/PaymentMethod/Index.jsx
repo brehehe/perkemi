@@ -1,3 +1,4 @@
+import MasterListSearch, { useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -19,7 +20,7 @@ export default function PaymentMethodIndex({
     filters = { search: '' },
     auth = {},
 }) {
-    const [search, setSearch] = useState(filters.search || '');
+    const list = useMasterList({ url: '/admin/master/payment-method', only: ['paymentMethods'], appliedSearch: filters.search });
     const [editingPaymentMethod, setEditingPaymentMethod] = useState(null);
     const [deletingPaymentMethod, setDeletingPaymentMethod] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -87,11 +88,6 @@ export default function PaymentMethodIndex({
         }
     };
 
-    const applySearch = (event) => {
-        event.preventDefault();
-        router.get('/admin/master/payment-method', { search }, { preserveState: true, replace: true });
-    };
-
     return (
         <AdminLayout auth={auth} title="Master Metode Pembayaran">
             <Head title="Master Metode Pembayaran - Smart Perkemi" />
@@ -132,20 +128,12 @@ export default function PaymentMethodIndex({
                 {/* ════ TABLE CONTAINER & SEARCH BAR ════ */}
                 <div className="overflow-hidden rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <form onSubmit={applySearch} className="w-full sm:max-w-sm">
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder="Cari nama metode atau bank..."
-                                iconLeft={<i className="fa-solid fa-magnifying-glass" />}
-                                clearable
-                                onClear={() => {
-                                    setSearch('');
-                                    router.get('/admin/master/payment-method', { search: '' }, { preserveState: true, replace: true });
-                                }}
-                                size="sm"
-                            />
-                        </form>
+                        <MasterListSearch
+                            list={list}
+                            label="Cari metode pembayaran"
+                            placeholder="Cari nama metode atau bank..."
+                            applySearch={(search) => list.visit({ search })}
+                        />
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <strong className="text-slate-900 dark:text-white">{paymentMethods.total || 0}</strong> metode terdaftar
                         </span>
@@ -153,7 +141,7 @@ export default function PaymentMethodIndex({
 
                     {paymentMethods.data?.length ? (
                         <>
-                            <TableContainer ariaLabel="Tabel master metode pembayaran">
+                            <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel master metode pembayaran">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
                                         <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-[#ede9e1] dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-bold tracking-wider">
@@ -230,15 +218,16 @@ export default function PaymentMethodIndex({
                             <Pagination
                                 pagination={paymentMethods}
                                 label="metode"
-                                onPageChange={(page) => router.get('/admin/master/payment-method', { search, page }, { preserveState: true })}
+                                disabled={list.pendingQuery !== null}
+                                onPageChange={(page) => list.visit({ ...filters, page }, { replace: false })}
                             />
                         </>
                     ) : (
                         <div className="p-8">
                             <EmptyState
-                                title="Belum ada metode pembayaran"
-                                description="Tambahkan rekening, QRIS, atau kanal pembayaran untuk digunakan pada formulir pembayaran event."
-                                action={<Button onClick={openCreate}>Tambah Metode Pembayaran</Button>}
+                                title={filters.search ? 'Tidak ada hasil pencarian' : 'Belum ada metode pembayaran'}
+                                description={filters.search ? 'Coba kata kunci lain atau hapus pencarian.' : 'Tambahkan rekening, QRIS, atau kanal pembayaran untuk digunakan pada formulir pembayaran event.'}
+                                action={filters.search ? <Button onClick={() => { list.setSearch(''); list.visit({ search: '' }); }}>Hapus pencarian</Button> : <Button onClick={openCreate}>Tambah Metode Pembayaran</Button>}
                             />
                         </div>
                     )}

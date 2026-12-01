@@ -11,6 +11,7 @@ export default function Pagination({
     to: propTo,
 
     onPageChange,
+    disabled = false,
     label = 'data',
     variant = 'footer', // 'footer' (attached inside table card) | 'card' (standalone card)
     className = '',
@@ -80,7 +81,7 @@ export default function Pagination({
                 {/* Prev Button */}
                 <button
                     type="button"
-                    disabled={currentPage <= 1}
+                    disabled={disabled || currentPage <= 1}
                     onClick={() => onPageChange && onPageChange(currentPage - 1)}
                     className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white bg-white dark:bg-slate-800 border border-[#ede9e1] dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                     title="Halaman Sebelumnya"
@@ -106,8 +107,9 @@ export default function Pagination({
                         <button
                             key={page}
                             type="button"
+                            disabled={disabled}
                             onClick={() => onPageChange && onPageChange(page)}
-                            className={`min-w-8 h-8 px-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
+                            className={`min-w-8 h-8 px-2.5 rounded-xl font-bold text-xs transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                                 isCurrent
                                     ? 'bg-[#c0392b] text-white shadow-xs shadow-[#c0392b]/30'
                                     : 'bg-white dark:bg-slate-800 border border-[#ede9e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -122,7 +124,7 @@ export default function Pagination({
                 {/* Next Button */}
                 <button
                     type="button"
-                    disabled={currentPage >= totalPages}
+                    disabled={disabled || currentPage >= totalPages}
                     onClick={() => onPageChange && onPageChange(currentPage + 1)}
                     className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white bg-white dark:bg-slate-800 border border-[#ede9e1] dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                     title="Halaman Berikutnya"

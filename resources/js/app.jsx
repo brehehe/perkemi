@@ -4,8 +4,13 @@ import './echo';
 import { createInertiaApp } from '@inertiajs/react';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { createRoot } from 'react-dom/client';
+import { registerStaleBuildRecovery } from './recoverStaleBuild';
 
 const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
+
+if (import.meta.env.PROD && !import.meta.env.SSR) {
+    registerStaleBuildRecovery(import.meta.url);
+}
 
 createInertiaApp({
     title: (title) => (title ? `${title} - ${appName}` : appName),

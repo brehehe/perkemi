@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useDeferredValue } from 'react';
 import FloatingDropdown from './FloatingDropdown';
 import FormLabel from './FormLabel';
 
@@ -21,6 +21,7 @@ export default function Combobox({
     disabled = false,
     clearable = true,
     size = 'md',
+    maxItems = 30,
     id,
     ariaLabel,
 }) {
@@ -31,6 +32,7 @@ export default function Combobox({
     const errorId = `${inputId}-error`;
     const [isOpen, setIsOpen] = useState(false);
     const [search, setSearch] = useState('');
+    const deferredSearch = useDeferredValue(search);
     const [activeIndex, setActiveIndex] = useState(0);
     const dropdownRef = useRef(null);
     const triggerRef = useRef(null);
@@ -55,7 +57,7 @@ export default function Combobox({
     );
 
     const filteredOptions = useMemo(() => {
-        const query = search.trim().toLocaleLowerCase('id-ID');
+        const query = deferredSearch.trim().toLocaleLowerCase('id-ID');
 
         if (!query) {
             return normalizedOptions;
@@ -65,7 +67,12 @@ export default function Combobox({
             option.label.toLocaleLowerCase('id-ID').includes(query)
             || option.sublabel?.toLocaleLowerCase('id-ID').includes(query)
         ));
-    }, [normalizedOptions, search]);
+    }, [normalizedOptions, deferredSearch]);
+
+    const displayedOptions = useMemo(() => {
+        if (!maxItems || maxItems <= 0) return filteredOptions;
+        return filteredOptions.slice(0, maxItems);
+    }, [filteredOptions, maxItems]);
 
     const newLabel = search.trim();
     const canCreate = Boolean(
@@ -75,7 +82,7 @@ export default function Combobox({
             (option) => option.label.toLocaleLowerCase('id-ID') === newLabel.toLocaleLowerCase('id-ID'),
         ),
     );
-    const selectableCount = filteredOptions.length + (canCreate ? 1 : 0);
+    const selectableCount = displayedOptions.length + (canCreate ? 1 : 0);
 
     useEffect(() => {
         const closeDropdown = (event) => {
@@ -263,7 +270,7 @@ export default function Combobox({
                     </div>
 
                     <div className="max-h-60 overflow-y-auto p-1">
-                        {filteredOptions.map((option, index) => {
+                        {displayedOptions.map((option, index) => {
                             const isSelected = String(option.value) === String(value);
 
                             return (
@@ -293,6 +300,12 @@ export default function Combobox({
                                 </button>
                             );
                         })}
+
+                        {filteredOptions.length > displayedOptions.length && (
+                            <div className="px-3 py-2 text-center text-[10.5px] font-medium text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850/50">
+                                Menampilkan {displayedOptions.length} dari {filteredOptions.length} opsi. Ketik kata kunci untuk mencari.
+                            </div>
+                        )}
 
                         {!filteredOptions.length && (
                             <div className="px-3 py-4 text-center">

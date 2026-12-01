@@ -111,6 +111,22 @@ test('admin can register an existing contingent for another event with a copied 
         'event_id' => $targetEvent->id, 'contingent_id' => $source->id,
     ])->assertSessionHasErrors('contingent_id');
     expect(Contingent::where('event_id', $targetEvent->id)->count())->toBe(1);
+
+    $this->actingAs($admin)
+        ->get(route('admin.pendaftaran.registrasi', [
+            'event_id' => $targetEvent->id,
+            'search' => $registration->registration_number,
+            'per_page' => 10,
+        ]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('Admin/Registration/Index')
+            ->where('activeEvent.id', $targetEvent->id)
+            ->where('filters.search', $registration->registration_number)
+            ->missing('registrationBoard')
+            ->loadDeferredProps('registration-board', fn (Assert $board) => $board
+                ->where('registrationBoard.registrations.per_page', 10)
+                ->has('registrationBoard.registrations.data', 1)
+                ->where('registrationBoard.registrations.data.0.id', $registration->id)));
 });
 
 test('registration detail limits match entries to its own athletes and event', function () {
@@ -149,7 +165,13 @@ test('registration detail limits match entries to its own athletes and event', f
 
     $this->actingAs($user)->get("{$base}/detail")
         ->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/WizardDetail')
-            ->where('registration.event.id', $event->id)->has('athletes', 1)->has('categories', 2));
+            ->where('registration.event.id', $event->id)
+            ->where('registration.event.city', 'Jakarta')
+            ->missing('athletes')
+            ->missing('categories')
+            ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+                ->has('athletes', 1)
+                ->has('categories', 2)));
     $this->actingAs($user)->post("{$base}/athletes/{$otherAthlete->id}/match-category", [
         'event_match_category_id' => $first->id,
     ])->assertNotFound();
@@ -160,6 +182,17 @@ test('registration detail limits match entries to its own athletes and event', f
         'event_match_category_id' => $second->id,
     ])->assertSessionHasErrors('event_match_category_id');
     $this->assertDatabaseCount('athlete_match_category_entries', 1);
+
+    $viewer = User::factory()->create();
+    $event->users()->attach($viewer, ['access_role' => Event::AccessRoleViewer]);
+
+    $this->actingAs($viewer)->get("{$base}/detail?event_id={$event->id}")
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('registrationLocked', false)
+            ->where('canManage', false)
+            ->has('availableOfficials', 0));
+
+    $this->actingAs($user)->get("{$base}/detail?event_id=".fake()->uuid())->assertNotFound();
 });
 
 test('registration ignores Kyu and gender limits and still uses birth age when no manual group is selected', function () {
@@ -208,7 +241,8 @@ test('registration ignores Kyu and gender limits and still uses birth age when n
 
     $this->actingAs($staff)->get("{$base}/detail")
         ->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/WizardDetail')
-            ->where('categories.0.eligible_athlete_ids', [$eligible->id, $wrongKyu->id]));
+            ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+                ->where('categories.0.eligible_athlete_ids', [$eligible->id, $wrongKyu->id])));
     $this->actingAs($staff)->post("{$base}/athletes/{$tooYoung->id}/match-category", [
         'event_match_category_id' => $category->id,
     ])->assertSessionHasErrors('event_match_category_id');
@@ -303,7 +337,8 @@ test('one contingent can enter two Embu teams and choose separate techniques for
     $this->actingAs($staff)->get("{$base}/detail")
         ->assertInertia(fn (Assert $page) => $page->component('Admin/Registration/WizardDetail')
             ->where('registration.event.max_match_categories_per_athlete', 3)
-            ->has('athletes', 4)->has('teamTechniques', 4)->has('techniques', 3));
+            ->loadDeferredProps('registration-roster', fn (Assert $roster) => $roster
+                ->has('athletes', 4)->has('teamTechniques', 4)->has('techniques', 3)));
 
     $firstEntry = $category->athleteEntries()->where('athlete_id', $athletes[0]->id)->firstOrFail();
     $this->actingAs($staff)->patch("{$base}/athletes/{$athletes[0]->id}/match-category/{$firstEntry->id}/team", [

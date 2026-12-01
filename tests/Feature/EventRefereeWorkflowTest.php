@@ -25,6 +25,7 @@ use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event as EventFacade;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\URL;
@@ -563,10 +564,21 @@ test('a checked-in referee can view their attendance history on absensi-wasit', 
         'role' => RefereeCourtRole::Chief->value,
     ]);
     createDailyRefereeAttendance($event, $court, $referee);
+    RefereeAttendance::query()->whereBelongsTo($event)->whereBelongsTo($referee)->update(['notes' => 'Catatan petugas event']);
 
-    $this->actingAs($refereeUser)
-        ->get(route('wasit.absensi', ['event_id' => $event->id], false))
-        ->assertOk()
+    DB::enableQueryLog();
+    try {
+        $response = $this->actingAs($refereeUser)
+            ->get(route('wasit.absensi', ['event_id' => $event->id], false));
+        $courtPageQuery = collect(DB::getQueryLog())->pluck('query')->first(
+            fn (string $sql): bool => str_contains($sql, 'from "referee_court_attendances"') && str_contains($sql, 'limit'),
+        );
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $response->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Referee/AttendanceHistory')
             ->where('activeEvent.id', $event->id)
@@ -574,7 +586,88 @@ test('a checked-in referee can view their attendance history on absensi-wasit', 
             ->where('summary.total_event_present', 1)
             ->where('summary.total_court_checkins', 1)
             ->has('eventAttendances', 1)
-            ->has('courtAttendances', 1));
+            ->where('eventAttendances.0.notes', 'Catatan petugas event')
+            ->has('courtAttendances', 1)
+            ->where('courtAttendances.0.court_id', $court->id)
+            ->missing('courtAttendances.0.notes'));
+    expect($courtPageQuery)->toBeString()->not->toContain('"notes"');
+});
+
+test('attendance pages keep independent event and court history', function () {
+    [$event, $courts] = createRefereeWorkflowEvent('attendance-pages');
+    $user = createRefereeWorkflowUser($event, 'Wasit');
+    $referee = createEventReferee($event, 1, $user);
+
+    foreach (range(0, 15) as $day) {
+        $date = now()->subDays($day);
+        RefereeAttendance::query()->create([
+            'event_id' => $event->id, 'referee_id' => $referee->id,
+            'attendance_date' => $date->toDateString(), 'is_present' => true, 'checked_in_at' => $date,
+        ]);
+        RefereeCourtAttendance::query()->create([
+            'event_id' => $event->id, 'event_court_id' => $courts->first()->id, 'referee_id' => $referee->id,
+            'attendance_date' => $date->toDateString(), 'checked_in_at' => $date,
+        ]);
+    }
+
+    $url = route('wasit.absensi', ['event_id' => $event->id, 'event_page' => 2], false);
+    $page = $this->actingAs($user)->get($url)->assertOk();
+    $page->assertInertia(fn (Assert $view) => $view
+        ->where('summary.total_event_present', 16)
+        ->where('eventPagination.current_page', 2)
+        ->where('courtPagination.current_page', 1)
+        ->has('eventAttendances', 1)
+        ->has('courtAttendances', 15));
+
+    $this->get($url, [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $page->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Referee/AttendanceHistory',
+        'X-Inertia-Partial-Data' => 'eventAttendances,eventPagination',
+    ])->assertOk()->assertJsonPath('props.eventPagination.total', 16)
+        ->assertJsonMissingPaths(['props.courtAttendances', 'props.summary', 'props.events']);
+});
+
+test('the referee portal refreshes live props without reading score history', function () {
+    [$event, $courts] = createRefereeWorkflowEvent('portal-partial');
+    $user = createRefereeWorkflowUser($event, 'Wasit');
+    $referee = createEventReferee($event, 1, $user);
+    $court = $courts->first();
+    EventCourtAssignment::query()->create([
+        'event_court_id' => $court->id, 'staff_type' => 'referee',
+        'staff_id' => $referee->id, 'role' => RefereeCourtRole::Chief->value,
+    ]);
+    $match = createActiveEmbuMatch($event, $court);
+    createActiveEmbuMatch($event, $court, $match->matchCategory)->update(['status' => 'in_progress', 'is_bye' => true]);
+    createActiveEmbuMatch($event, $court, $match->matchCategory)->update(['status' => 'in_progress', 'metadata' => ['placeholder' => true]]);
+    EmbuJudgeScore::factory()->create([
+        'event_id' => $event->id, 'tournament_match_id' => $match->id,
+        'event_court_id' => $court->id, 'referee_id' => $referee->id, 'user_id' => $user->id,
+    ]);
+
+    $url = route('wasit.portal', ['event_id' => $event->id], false);
+    $page = $this->actingAs($user)->get($url)->assertOk();
+    $page->assertInertia(fn (Assert $view) => $view
+        ->where('activeMatch.id', $match->id)->has('evaluatedMatches', 1)->where('submittedCount', 1));
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $partial = $this->get($url, [
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => $page->inertiaPage()['version'],
+            'X-Inertia-Partial-Component' => 'Referee/Portal',
+            'X-Inertia-Partial-Data' => 'attendance,assignments,activeMatch',
+        ])->assertOk();
+        $sql = collect(DB::getQueryLog())->pluck('query')->implode(' ');
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $partial->assertJsonPath('props.activeMatch.id', $match->id)
+        ->assertJsonMissingPaths(['props.evaluatedMatches', 'props.submittedCount', 'props.events']);
+    expect($sql)->not->toContain('embu_judge_scores', 'embu_team_techniques');
 });
 
 test('a checked-in referee saves their Embu judge sheet and broadcasts the update', function () {
@@ -780,6 +873,7 @@ test('a referee sees only their event scoped Embu scoring history', function () 
     $match->update([
         'scheduled_start_at' => Carbon::parse('2026-11-07 09:20:00'),
         'pool' => 'A',
+        'metadata' => ['embu_composition_count' => 4],
     ]);
 
     EmbuJudgeScore::factory()->create([
@@ -835,6 +929,7 @@ test('a referee sees only their event scoped Embu scoring history', function () 
             ->where('scores.data.0.court', 'Court 1')
             ->where('scores.data.0.role_label', 'Wasit Utama')
             ->where('scores.data.0.total_score', 83)
+            ->where('scores.data.0.required_aspects', 8)
             ->where('scores.data.0.aspect_scores.goho_attack', 7)
             ->where('scores.data.0.is_signed', true)
             ->where('scores.data.0.notes', 'Penampilan stabil.'));

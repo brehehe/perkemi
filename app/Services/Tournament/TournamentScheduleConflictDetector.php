@@ -60,10 +60,13 @@ class TournamentScheduleConflictDetector
             foreach ($item['athlete_ids'] as $id) {
                 $identifiers[] = 'id:'.$id;
             }
-            foreach ($item['athlete_names_raw'] as $rawName) {
-                $norm = $this->normalizeName($rawName);
-                if ($norm !== '') {
-                    $identifiers[] = 'name:'.$norm;
+
+            if (empty($identifiers)) {
+                foreach ($item['athlete_names_raw'] as $rawName) {
+                    $norm = $this->normalizeName($rawName);
+                    if ($norm !== '') {
+                        $identifiers[] = 'name:'.$norm;
+                    }
                 }
             }
             $identifiers = array_values(array_unique($identifiers));
@@ -114,12 +117,12 @@ class TournamentScheduleConflictDetector
                         $this->registerClash($clashesByMatchId, $m1, $m2, 'exact', $commonAthlete, 0);
                         $this->registerClash($clashesByMatchId, $m2, $m1, 'exact', $commonAthlete, 0);
                     } else {
-                        // Check tight gap: actual rest between the end of earlier match and start of later match is < 15 mins
+                        // Check tight gap using the operational warning threshold.
                         $earlierEnd = $start1 < $start2 ? $end1 : $end2;
                         $laterStart = $start1 < $start2 ? $start2 : $start1;
                         $actualRestMinutes = abs($laterStart->diffInMinutes($earlierEnd));
 
-                        if ($actualRestMinutes < 15) {
+                        if ($actualRestMinutes < self::TIGHT_GAP_MINUTES) {
                             $this->registerClash($clashesByMatchId, $m1, $m2, 'tight', $commonAthlete, $actualRestMinutes);
                             $this->registerClash($clashesByMatchId, $m2, $m1, 'tight', $commonAthlete, $actualRestMinutes);
                         }
@@ -163,8 +166,8 @@ class TournamentScheduleConflictDetector
             } elseif ($clashType === 'tight') {
                 $first = $uniqueClashes[0] ?? null;
                 $clashSummary = $first
-                    ? "Jeda mepet ({$first['gap_minutes']} mnt) dengan Partai #{$first['other_sequence']} di {$first['other_court']} ({$first['other_time']}) — Butuh space"
-                    : 'Jeda waktu mepet — butuh space waktu';
+                    ? "Jeda mepet ({$first['gap_minutes']} mnt) dengan Partai #{$first['other_sequence']} di {$first['other_court']} ({$first['other_time']}). Butuh ruang waktu."
+                    : 'Jeda waktu mepet. Butuh ruang waktu.';
                 $clashBadgeText = $first ? "Jeda Mepet ({$first['gap_minutes']} mnt)" : 'Jeda Mepet';
             }
 
@@ -335,6 +338,7 @@ class TournamentScheduleConflictDetector
             'participant' => $participant,
             'participant_label' => $match->participant_label,
             'status' => $match->status,
+            'is_schedule_locked' => $match->isScheduleLocked(),
             'is_bye' => (bool) $match->is_bye,
             'is_placeholder' => $isPlaceholder,
             'scheduled_start_raw' => $match->scheduled_start_at,

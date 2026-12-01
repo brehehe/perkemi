@@ -131,7 +131,8 @@ class DashboardEventAccessService
             || $this->assignedQueryFor($user)->exists();
     }
 
-    private function assignedQueryFor(User $user): Builder
+    /** @return Builder<Event> */
+    public function assignedQueryFor(User $user): Builder
     {
         $query = Event::query();
 

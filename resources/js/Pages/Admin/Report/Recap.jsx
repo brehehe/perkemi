@@ -1,20 +1,12 @@
-import Button from "@/Components/UI/Elements/Button";
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, router } from '@inertiajs/react';
-import { useState } from 'react';
+import Pagination from '@/Components/UI/Navigation/Pagination';
 
-export default function ReportRecap({ activeEvent, events = [], recaps, filters }) {
-    const [typeFilter, setTypeFilter] = useState(filters.type || 'all');
-
-    const handleFilter = (type) => {
-        setTypeFilter(type);
-        router.get('/admin/laporan/rekap-embu', { event_id: activeEvent?.id, type }, { preserveState: true });
-    };
-
-    const handlePrint = () => {
-        window.print();
-    };
+export default function ReportRecap({ activeEvent, recaps, filters }) {
+    const visit = (type, page = 1) => router.get('/admin/laporan/rekap-embu', {
+        event_id: activeEvent.id, type, page,
+    }, { preserveState: true, preserveScroll: true, only: ['recaps', 'filters'] });
 
     const getRankBadge = (rank) => {
         const val = typeof rank === 'object' ? rank.value : rank;
@@ -51,35 +43,24 @@ export default function ReportRecap({ activeEvent, events = [], recaps, filters 
             <Head title="Rekapitulasi Pertandingan | Smart Perkemi" />
 
             <div className="space-y-6">
-                {/* Header Banner */}
-                <div className="bg-gradient-to-r from-[#0f0d0b] via-[#1a1714] to-[#0f0d0b] text-[#f7f4ef] rounded-2xl p-6 border border-white/10 shadow-xl relative overflow-hidden">
-                    <div className="absolute -top-12 -right-12 w-48 h-48 bg-[radial-gradient(circle,rgba(212,168,67,0.25)_0%,transparent_70%)] pointer-events-none" />
-                    <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                        <div>
-                            <div className="flex items-center gap-2 text-xs text-[#d4a843] font-medium tracking-wide uppercase mb-1">
-                                <i className="fa-solid fa-chart-bar"></i>
-                                <span>Rekap Nilai & Hasil Partai</span>
-                            </div>
-                            <h1 className="font-cinzel text-xl md:text-2xl font-bold tracking-tight text-white">
-                                Rekapitulasi Embu & Randori
-                            </h1>
-                            <p className="text-xs text-[#b5afa6] mt-1 max-w-2xl">
-                                Arsip digital seluruh rekaman nilai partai pertandingan Embu berpasangan/beregu dan hasil partai tanding Randori kejuaraan.
-                            </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-end gap-2 self-start md:self-auto">
-                            <Button variant="unstyled" size="none"
-                                type="button"
-                                onClick={handlePrint}
-                                className="min-h-11 justify-center px-4 py-2 text-xs font-semibold bg-[#d4a843] hover:bg-[#b88f34] text-[#0f0d0b] rounded-xl flex items-center gap-2 transition-colors cursor-pointer shadow-md"
-                            >
-                                <i className="fa-solid fa-print"></i>
-                                <span>Cetak Berita Acara</span>
-                            </Button>
-                        </div>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <h1 className="text-2xl font-bold">Rekap Berita Acara</h1>
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{activeEvent.name}</p>
                     </div>
+                    <a href={`/admin/laporan/berita-acara?event_id=${encodeURIComponent(activeEvent.id)}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-100 dark:text-slate-950">
+                        Buka Berita Acara A4
+                    </a>
                 </div>
+
+                <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
+                    Jenis pertandingan
+                    <select value={filters.type} onChange={(event) => visit(event.target.value)} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-900">
+                        <option value="all">Semua jenis</option>
+                        <option value="embu">Embu</option>
+                        <option value="randori">Randori</option>
+                    </select>
+                </label>
 
                 {/* Table Rekap */}
                 <div className="bg-white rounded-xl border border-[#ede9e1] shadow-xs overflow-hidden dark:border-slate-700 dark:bg-[#171a20]">
@@ -87,12 +68,12 @@ export default function ReportRecap({ activeEvent, events = [], recaps, filters 
                         <table className="responsive-data-table whitespace-nowrap w-full text-left border-collapse">
                             <thead>
                                 <tr className="border-b border-[#ede9e1] bg-[#fbfaf8] text-[11px] font-semibold text-[#7a746e] uppercase tracking-wider dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300">
-                                    <th className="py-3 px-4 whitespace-nowrap">Nomor Pertandingan</th>
-                                    <th className="py-3 px-4 whitespace-nowrap">Nama Atlet / Pasangan</th>
-                                    <th className="py-3 px-4 whitespace-nowrap">Kontingen / Dojo</th>
-                                    <th className="py-3 px-4 whitespace-nowrap">Tingkatan Dan/Kyu</th>
-                                    <th className="py-3 px-4 whitespace-nowrap">Hasil Akhir</th>
-                                    <th className="py-3 px-4 whitespace-nowrap text-right">Tanggal Laga</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap">Nomor Pertandingan</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap">Nama Atlet / Pasangan</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap">Kontingen / Dojo</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap">Tingkatan Dan/Kyu</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap">Hasil Akhir</th>
+                                    <th scope="col" className="py-3 px-4 whitespace-nowrap text-right">Tanggal Laga</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#ede9e1] text-xs text-[#0f0d0b] dark:divide-slate-700 dark:text-slate-200">
@@ -103,14 +84,14 @@ export default function ReportRecap({ activeEvent, events = [], recaps, filters 
                                                 {res.match_category || 'Randori Perorangan'}
                                             </td>
                                             <td className="py-3.5 px-4 whitespace-nowrap font-semibold text-[#0f0d0b] dark:text-slate-100">
-                                                {res.athlete?.name || 'Kenshi Perkemi'}
+                                                {res.athlete?.name || '—'}
                                             </td>
                                             <td className="py-3.5 px-4 whitespace-nowrap text-[#7a746e] dark:text-slate-300">
                                                 {res.contingent?.name || res.contingent_name || '-'}
                                             </td>
                                             <td className="py-3.5 px-4 whitespace-nowrap">
                                                 <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[#f7f4ef] border border-[#ede9e1] text-[#0f0d0b] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
-                                                    {res.athlete?.kyu_dan || 'Kyu 1'}
+                                                    {res.athlete?.kyu_dan || '—'}
                                                 </span>
                                             </td>
                                             <td className="py-3.5 px-4 whitespace-nowrap">
@@ -129,7 +110,12 @@ export default function ReportRecap({ activeEvent, events = [], recaps, filters 
                                     </tr>
                                 )}
                             </tbody>
-                        </table></TableContainer>
+                        </table>
+                    </TableContainer>
+                    {recaps.last_page > 1 && (
+                        <Pagination currentPage={recaps.current_page} totalPages={recaps.last_page} total={recaps.total}
+                            from={recaps.from} to={recaps.to} onPageChange={(page) => visit(filters.type, page)} />
+                    )}
                 </div>
             </div>
         </AdminLayout>

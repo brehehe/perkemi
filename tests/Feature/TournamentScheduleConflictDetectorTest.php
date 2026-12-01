@@ -148,7 +148,7 @@ test('detector identifies exact time clashes and tight rest gaps for the same at
         ],
     ]);
 
-    // Match 3 on Court 1 at 09:20 - 09:27 (20 minutes gap, tight rest)
+    // Match 3 starts 23 minutes after Match 1 ends, inside the 30-minute warning threshold.
     $match3 = TournamentMatch::create([
         'event_id' => $event->id,
         'tournament_drawing_id' => $drawing2->id,
@@ -159,8 +159,8 @@ test('detector identifies exact time clashes and tight rest gaps for the same at
         'match_sequence' => 3,
         'round_label' => 'Pool A',
         'participant_label' => 'Surabaya · Tim 1',
-        'scheduled_start_at' => Carbon::parse('2026-11-07 09:20:00'),
-        'scheduled_end_at' => Carbon::parse('2026-11-07 09:27:00'),
+        'scheduled_start_at' => Carbon::parse('2026-11-07 09:30:00'),
+        'scheduled_end_at' => Carbon::parse('2026-11-07 09:37:00'),
         'is_bye' => false,
         'status' => 'pending',
         'metadata' => [
@@ -197,7 +197,7 @@ test('detector identifies exact time clashes and tight rest gaps for the same at
     expect($annotated2['athlete_names'])->toContain('Budi Santoso');
 });
 
-test('drawing and schedule pages provide conflictSummary and athlete info in Inertia view', function () {
+test('drawing and schedule expose their respective deferred board data', function () {
     Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => 'web']);
     $admin = User::factory()->create();
     $admin->assignRole('Super Admin');
@@ -217,14 +217,17 @@ test('drawing and schedule pages provide conflictSummary and athlete info in Ine
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Tournament/Drawing')
-            ->has('eventSchedule')
-            ->has('scheduleConflictSummary'));
+            ->missing('drawingBoard')
+            ->loadDeferredProps('drawing-board', fn (Assert $deferred) => $deferred
+                ->where('drawingBoard.workflow.total_scheduled_matches', 0)));
 
     $this->actingAs($admin)
         ->get(route('admin.pertandingan.schedule', ['event_id' => $event->id]))
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Tournament/Schedule')
-            ->has('matches')
-            ->has('conflictSummary'));
+            ->missing('scheduleBoard')
+            ->loadDeferredProps('schedule-board', fn (Assert $deferred) => $deferred
+                ->has('scheduleBoard.matches')
+                ->where('scheduleBoard.conflictSummary.exact_clashes_count', 0)));
 });

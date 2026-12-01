@@ -57,11 +57,20 @@ class StoreEmbuJudgeScoreRequest extends FormRequest
                 }
 
                 $scores = $this->input('aspect_scores', []);
-                $isComplete = collect(EmbuRefereeScoreService::AspectKeys)
+                $match = $this->route('tournamentMatch');
+                $expectedCount = $match?->metadata['embu_composition_count']
+                    ?? $match?->matchCategory?->getEffectiveEmbuCompositionCount()
+                    ?? 6;
+
+                $expectedTechniqueKeys = array_slice(EmbuRefereeScoreService::TechniqueKeys, 0, $expectedCount);
+                $expectedAspectKeys = [...$expectedTechniqueKeys, ...EmbuRefereeScoreService::ExpressionKeys];
+
+                $isComplete = collect($expectedAspectKeys)
                     ->every(fn (string $key): bool => array_key_exists($key, $scores) && $scores[$key] !== null && $scores[$key] !== '');
 
                 if (! $isComplete) {
-                    $validator->errors()->add('aspect_scores', 'Lengkapi seluruh 10 aspek penilaian sebelum mengirim nilai.');
+                    $total = count($expectedAspectKeys);
+                    $validator->errors()->add('aspect_scores', "Lengkapi seluruh {$total} aspek penilaian ({$expectedCount} komposisi teknik + 4 ekspresi) sebelum mengirim nilai.");
                 }
 
                 if ($this->string('signature')->trim()->isEmpty()) {

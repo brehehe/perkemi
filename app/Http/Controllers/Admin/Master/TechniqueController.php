@@ -16,9 +16,21 @@ class TechniqueController extends Controller
 {
     public function index(Request $request): Response
     {
-        $techniques = Technique::query()->with('kyu:id,name')->orderBy('order')->paginate(15)->withQueryString();
+        $search = $request->string('search')->trim()->toString();
 
-        return Inertia::render('Admin/Master/Technique/Index', ['techniques' => $techniques, 'kyus' => Kyu::where('is_active', true)->orderBy('order')->get(['id', 'name'])]);
+        return Inertia::render('Admin/Master/Technique/Index', [
+            'techniques' => fn () => Technique::query()
+                ->with('kyu:id,name')
+                ->when($search !== '', fn ($query) => $query->where(fn ($query) => $query
+                    ->whereLike('name', "%{$search}%")
+                    ->orWhereLike('category', "%{$search}%")))
+                ->orderBy('order')
+                ->orderBy('id')
+                ->paginate(15)
+                ->withQueryString(),
+            'kyus' => fn () => Kyu::where('is_active', true)->orderBy('order')->get(['id', 'name']),
+            'filters' => ['search' => $search],
+        ]);
     }
 
     public function store(StoreTechniqueRequest $request): RedirectResponse

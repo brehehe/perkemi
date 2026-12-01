@@ -7,6 +7,7 @@ use App\Models\EmbuScore;
 use App\Models\Event;
 use App\Models\EventMatchCategory;
 use App\Models\RandoriScore;
+use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
@@ -287,10 +288,10 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function allScores(Event $event, string $report): array
     {
-        $embu = EmbuScore::query()->whereBelongsTo($event)->where('status', 'verified')->with($this->embuResultRelations())->get()->map(fn (EmbuScore $score): array => [
+        $embu = EmbuScore::query()->whereBelongsTo($event)->where('status', 'verified')->with($this->embuResultRelations())->orderBy('id')->get()->map(fn (EmbuScore $score): array => [
             'type' => 'Embu', 'category' => $score->tournamentMatch?->matchCategory?->name, 'match' => $this->matchLabel($score->tournamentMatch), 'participant' => $score->tournamentMatch?->participant_label, 'score' => (float) $score->final_score, 'winner' => '-', 'status' => 'Verified', 'updated_at' => $score->updated_at?->translatedFormat('d M Y, H:i:s'), 'print_url' => $this->embuPrintUrl($event, $score), '_sort' => $score->updated_at?->timestamp,
         ]);
-        $randori = RandoriScore::query()->whereBelongsTo($event)->where('status', 'verified')->with($this->randoriRelations())->get()->map(function (RandoriScore $score) use ($event): array {
+        $randori = RandoriScore::query()->whereBelongsTo($event)->where('status', 'verified')->with($this->randoriRelations())->orderBy('id')->get()->map(function (RandoriScore $score) use ($event): array {
             $item = $this->scoreFormatter->randori($score, $event);
 
             return ['type' => 'Randori', 'category' => $item['category_name'], 'match' => 'Partai #'.$item['sequence'].' · '.$item['round_label'], 'participant' => $item['aka_label'].' vs '.$item['shiro_label'], 'score' => $item['aka_total'].' - '.$item['shiro_total'], 'winner' => $item['winner_label'], 'status' => 'Verified', 'updated_at' => $item['updated_at'], 'print_url' => $this->randoriPrintUrl($event, $score), '_sort' => $score->updated_at?->timestamp];
@@ -303,7 +304,7 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function embuRecap(Event $event, string $report): array
     {
-        $rows = EmbuScore::query()->whereBelongsTo($event)->with($this->embuResultRelations())->latest('updated_at')->get()->map(fn (EmbuScore $score): array => [
+        $rows = EmbuScore::query()->whereBelongsTo($event)->with($this->embuResultRelations())->latest('updated_at')->orderByDesc('id')->get()->map(fn (EmbuScore $score): array => [
             'category' => $score->tournamentMatch?->matchCategory?->name, 'match' => $this->matchLabel($score->tournamentMatch), 'participant' => $score->tournamentMatch?->participant_label, 'court' => $score->tournamentMatch?->court?->name, 'duration' => $this->durationLabel($score->duration_seconds), 'middle_score' => (float) $score->middle_score, 'penalty' => $score->effectiveTotalPenalty(), 'final_score' => (float) $score->final_score, 'status' => $score->is_disqualified ? 'Diskualifikasi' : $this->scoreStatusLabel($score->status), 'print_url' => $this->embuPrintUrl($event, $score),
         ]);
 
@@ -313,7 +314,7 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function randoriRecap(Event $event, string $report): array
     {
-        $rows = RandoriScore::query()->whereBelongsTo($event)->with($this->randoriRelations())->latest('updated_at')->get()->map(function (RandoriScore $score) use ($event): array {
+        $rows = RandoriScore::query()->whereBelongsTo($event)->with($this->randoriRelations())->latest('updated_at')->orderByDesc('id')->get()->map(function (RandoriScore $score) use ($event): array {
             $item = $this->scoreFormatter->randori($score, $event);
 
             return ['category' => $item['category_name'], 'match' => 'Partai #'.$item['sequence'].' · '.$item['round_label'], 'court' => $item['court'], 'aka' => $item['aka_label'], 'aka_score' => $item['aka_total'], 'shiro' => $item['shiro_label'], 'shiro_score' => $item['shiro_total'], 'winner' => $item['winner_label'], 'signatures' => $item['signed_count'].'/6', 'status' => $this->scoreStatusLabel($score->status), 'print_url' => $this->randoriPrintUrl($event, $score)];
@@ -325,8 +326,8 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function refereeScores(Event $event, string $report): array
     {
-        $rows = EmbuJudgeScore::query()->whereBelongsTo($event)->with($this->embuJudgeRelations())->latest('updated_at')->get()->map(function (EmbuJudgeScore $score) use ($event): array {
-            $item = $this->scoreFormatter->embu($score, $event);
+        $rows = EmbuJudgeScore::query()->whereBelongsTo($event)->with($this->embuJudgeRelations())->latest('updated_at')->orderByDesc('id')->get()->map(function (EmbuJudgeScore $score) use ($event): array {
+            $item = $this->scoreFormatter->embu($score, $event, includeTechniques: false);
 
             return ['score_id' => $score->id, 'status_value' => $score->status, 'can_submit' => $score->status === 'draft' && $score->completed_items === 10, 'category' => $item['category_name'], 'match' => 'Partai #'.$item['sequence'].' · '.$item['round_label'], 'participant' => $item['participant_details']['contingent_name'] ?: $item['participant'], 'athletes' => collect($item['participant_details']['athletes'])->pluck('name')->implode(', '), 'referee' => $item['referee_name'], 'position' => 'Juri '.$item['judge_number'].' · '.$item['role_label'], 'technique' => $item['technique_subtotal'], 'expression' => $item['expression_subtotal'], 'total' => $item['total_score'], 'signature' => $item['is_signed'] ? 'Tercatat' : 'Belum ada', 'status' => $item['status_label']];
         });
@@ -351,7 +352,7 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function embuSummary(Event $event, string $report): array
     {
-        $rows = EmbuScore::query()->whereBelongsTo($event)->with($this->embuResultRelations())->latest('updated_at')->get()->map(function (EmbuScore $score): array {
+        $rows = EmbuScore::query()->whereBelongsTo($event)->with($this->embuResultRelations())->latest('updated_at')->orderByDesc('id')->get()->map(function (EmbuScore $score): array {
             $judges = array_values($score->judge_scores ?? []);
 
             return ['category' => $score->tournamentMatch?->matchCategory?->name, 'match' => $this->matchLabel($score->tournamentMatch), 'participant' => $score->tournamentMatch?->participant_label, 'j1' => $judges[0] ?? 0, 'j2' => $judges[1] ?? 0, 'j3' => $judges[2] ?? 0, 'j4' => $judges[3] ?? 0, 'j5' => $judges[4] ?? 0, 'middle' => (float) $score->middle_score, 'penalty' => $score->effectiveTotalPenalty(), 'final' => (float) $score->final_score];
@@ -364,11 +365,14 @@ class ReportDatasetBuilder
     private function scoringSummary(Event $event, string $report): array
     {
         $judgeScores = EmbuJudgeScore::query()->whereBelongsTo($event)->get(['status', 'signature']);
-        $embuScores = EmbuScore::query()->whereBelongsTo($event)->get(['status']);
+        $embuScoresByStatus = EmbuScore::query()->whereBelongsTo($event)
+            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        $embuTotal = (int) $embuScoresByStatus->sum();
+        $embuVerified = (int) $embuScoresByStatus->get('verified', 0);
         $randoriScores = RandoriScore::query()->whereBelongsTo($event)->get(['status', 'signatures', 'locked_at']);
         $rows = collect([
             ['source' => 'Penilaian Wasit Embu', 'total' => $judgeScores->count(), 'completed' => $judgeScores->where('status', 'submitted')->count(), 'drafts' => $judgeScores->where('status', '!=', 'submitted')->count(), 'signatures' => $judgeScores->filter(fn (EmbuJudgeScore $score): bool => filled($score->signature))->count(), 'notes' => 'Satu baris per Wasit/Juri'],
-            ['source' => 'Hasil Akhir Embu', 'total' => $embuScores->count(), 'completed' => $embuScores->where('status', 'verified')->count(), 'drafts' => $embuScores->where('status', '!=', 'verified')->count(), 'signatures' => '-', 'notes' => 'Skor tengah dikurangi denda waktu dan pelanggaran'],
+            ['source' => 'Hasil Akhir Embu', 'total' => $embuTotal, 'completed' => $embuVerified, 'drafts' => $embuTotal - $embuVerified, 'signatures' => '-', 'notes' => 'Skor tengah dikurangi denda waktu dan pelanggaran'],
             ['source' => 'Hasil Randori', 'total' => $randoriScores->count(), 'completed' => $randoriScores->where('status', 'verified')->count(), 'drafts' => $randoriScores->where('status', '!=', 'verified')->count(), 'signatures' => $randoriScores->filter(fn (RandoriScore $score): bool => collect($score->signatures)->filter()->count() === 6)->count(), 'notes' => $randoriScores->whereNotNull('locked_at')->count().' nilai terkunci'],
         ]);
 
@@ -600,16 +604,25 @@ class ReportDatasetBuilder
     /** @return array<string, mixed> */
     private function categoryRecap(Event $event, string $report): array
     {
+        $matchCounts = TournamentMatch::query()->whereBelongsTo($event)->where('is_bye', false)
+            ->select('event_match_category_id')
+            ->selectRaw('count(*) as matches_count')
+            ->selectRaw('sum(case when status = ? then 1 else 0 end) as completed_count', ['completed'])
+            ->selectRaw('max(case when status = ? then 1 else 0 end) as has_active_match', ['in_progress'])
+            ->groupBy('event_match_category_id');
+
         $categories = $event->matchCategories()
+            ->select('event_match_categories.*', 'match_counts.matches_count', 'match_counts.completed_count', 'match_counts.has_active_match')
+            ->leftJoinSub($matchCounts, 'match_counts', 'event_match_categories.id', '=', 'match_counts.event_match_category_id')
             ->with([
                 'ageCategory:id,name',
-                'tournamentDrawing',
-                'tournamentMatches' => fn ($q) => $q->whereBelongsTo($event),
+                'tournamentDrawing:id,event_match_category_id,bracket_type',
                 'tournamentResults' => fn ($q) => $q->whereBelongsTo($event)->with('athlete:id,name', 'contingent:id,name')->orderBy('rank'),
             ])
-            ->withCount(['athleteEntries'])
+            ->withCount('athleteEntries')
             ->orderBy('order')
             ->orderBy('name')
+            ->orderBy('event_match_categories.id')
             ->get();
 
         $rows = $categories->map(function ($category): array {
@@ -626,15 +639,14 @@ class ReportDatasetBuilder
                 default => Str::headline($drawing->bracket_type),
             };
 
-            $nonByeMatches = $category->tournamentMatches->where('is_bye', false);
-            $totalMatches = $nonByeMatches->count();
-            $completedMatches = $nonByeMatches->where('status', 'completed')->count();
+            $totalMatches = (int) $category->matches_count;
+            $completedMatches = (int) $category->completed_count;
 
             $statusLabel = match (true) {
                 $drawing === null => 'Belum Diundi',
                 $totalMatches === 0 => 'Bagan Siap',
                 $completedMatches === $totalMatches && $totalMatches > 0 => 'Selesai',
-                $completedMatches > 0 || $nonByeMatches->contains('status', 'in_progress') => "Sedang Berjalan ({$completedMatches}/{$totalMatches})",
+                $completedMatches > 0 || $category->has_active_match => "Sedang Berjalan ({$completedMatches}/{$totalMatches})",
                 default => 'Belum Dimulai',
             };
 

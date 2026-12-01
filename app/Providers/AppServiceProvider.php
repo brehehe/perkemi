@@ -4,8 +4,11 @@ namespace App\Providers;
 
 use App\Models\Athlete;
 use App\Models\Contingent;
+use App\Models\EventMatchCategory;
 use App\Models\Registration;
 use App\Models\Rundown;
+use App\Models\TournamentDrawing;
+use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use App\Observers\DashboardRealtimeObserver;
 use Illuminate\Database\Eloquent\Builder;
@@ -36,8 +39,11 @@ class AppServiceProvider extends ServiceProvider
 
         Athlete::observe(DashboardRealtimeObserver::class);
         Contingent::observe(DashboardRealtimeObserver::class);
+        EventMatchCategory::observe(DashboardRealtimeObserver::class);
         Registration::observe(DashboardRealtimeObserver::class);
         Rundown::observe(DashboardRealtimeObserver::class);
+        TournamentDrawing::observe(DashboardRealtimeObserver::class);
+        TournamentMatch::observe(DashboardRealtimeObserver::class);
         TournamentResult::observe(DashboardRealtimeObserver::class);
 
         Event::listen('eloquent.booted: *', function ($eventName, array $data) {

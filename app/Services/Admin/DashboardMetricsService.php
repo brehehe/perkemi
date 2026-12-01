@@ -8,11 +8,15 @@ use App\Enums\TournamentRank;
 use App\Models\Athlete;
 use App\Models\Contingent;
 use App\Models\Event;
+use App\Models\EventMatchCategory;
 use App\Models\Registration;
 use App\Models\Rundown;
+use App\Models\TournamentDrawing;
+use App\Models\TournamentMatch;
 use App\Models\TournamentResult;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -23,13 +27,21 @@ class DashboardMetricsService
      */
     public static function clearCache(?string $eventId = null): void
     {
-        $id = $eventId ?: 'global';
-        Cache::forget("dashboard:stats:{$id}");
-        Cache::forget("dashboard:monthly:{$id}");
-        Cache::forget("dashboard:status:{$id}");
-        Cache::forget("dashboard:contingents:{$id}");
-        Cache::forget("dashboard:medals:{$id}");
-        Cache::forget("dashboard:distribution:{$id}");
+        $ids = array_unique(array_filter([$eventId, 'global']));
+
+        foreach ($ids as $id) {
+            Cache::forget("dashboard:stats:{$id}");
+            Cache::forget("dashboard:monthly:{$id}");
+            Cache::forget("dashboard:status:{$id}");
+            Cache::forget("dashboard:contingents:{$id}");
+            Cache::forget("dashboard:medals:{$id}");
+            Cache::forget("dashboard:distribution:{$id}");
+            Cache::forget("dashboard:schedules:{$id}");
+            Cache::forget("dashboard:activities:{$id}");
+            Cache::forget("dashboard:operations:{$id}");
+        }
+
+        Cache::forget('dashboard:event-overview:global');
     }
 
     /**
@@ -194,7 +206,8 @@ class DashboardMetricsService
                 ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
                 ->select(['id', 'name', 'city', 'manager_name'])
                 ->withCount('athletes')
-                ->latest()
+                ->orderByDesc('athletes_count')
+                ->latest('id')
                 ->take(8)
                 ->get()
                 ->map(fn (Contingent $c) => [
@@ -230,6 +243,7 @@ class DashboardMetricsService
                 });
             })
             ->latest()
+            ->orderByDesc('id')
             ->paginate(5)
             ->through(function (Registration $reg) {
                 return [
@@ -300,18 +314,46 @@ class DashboardMetricsService
         $key = 'dashboard:distribution:'.($event?->id ?? 'global').':'.($event?->champion_ranking_system ?? 'medals');
 
         return Cache::remember($key, 60, function () use ($event): array {
-            $goldVal = TournamentRank::Gold->value;
-            $silverVal = TournamentRank::Silver->value;
-            $bronzeVal = TournamentRank::Bronze->value;
-            $runnerUpVal = TournamentRank::RunnerUp->value;
-
             $isPointsSystem = $event instanceof Event && ($event->champion_ranking_system ?? 'medals') === 'points';
             $goldMultiplier = $isPointsSystem ? max(1, (int) ($event->champion_gold_points ?? 5)) : 1;
             $silverMultiplier = $isPointsSystem ? max(1, (int) ($event->champion_silver_points ?? 3)) : 1;
             $bronzeMultiplier = $isPointsSystem ? max(1, (int) ($event->champion_bronze_points ?? 1)) : 1;
 
+            $hasResults = TournamentResult::query()
+                ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
+                ->exists();
+
+            if (! $hasResults) {
+                return [
+                    'labels' => [],
+                    'gold' => [],
+                    'silver' => [],
+                    'bronze' => [],
+                    'contingents' => [],
+                    'ranking_system' => $isPointsSystem ? 'points' : 'medals',
+                    'ranking_label' => $isPointsSystem
+                        ? "Sistem Poin Berbobot (Emas: {$goldMultiplier}, Perak: {$silverMultiplier}, Perunggu: {$bronzeMultiplier})"
+                        : 'Standar Medali (Emas > Perak > Perunggu)',
+                    'points_weights' => [
+                        'gold' => $goldMultiplier,
+                        'silver' => $silverMultiplier,
+                        'bronze' => $bronzeMultiplier,
+                    ],
+                ];
+            }
+
+            $goldVal = TournamentRank::Gold->value;
+            $silverVal = TournamentRank::Silver->value;
+            $bronzeVal = TournamentRank::Bronze->value;
+            $runnerUpVal = TournamentRank::RunnerUp->value;
+
             $contingents = Contingent::query()
                 ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
+                ->whereHas('tournamentResults', function ($query) use ($event) {
+                    if ($event instanceof Event) {
+                        $query->whereBelongsTo($event);
+                    }
+                })
                 ->select(['id', 'name'])
                 ->withCount([
                     'tournamentResults as gold_count' => function ($query) use ($goldVal, $event) {
@@ -431,21 +473,25 @@ class DashboardMetricsService
      */
     public function getTodaySchedules(?Event $event = null): array
     {
-        return Rundown::query()
-            ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
-            ->select(['id', 'date', 'name', 'type', 'description', 'order'])
-            ->whereDate('date', now())
-            ->orderBy('order')
-            ->take(6)
-            ->get()
-            ->map(fn (Rundown $r) => [
-                'id' => $r->id,
-                'time' => $r->date ? $r->date->format('H.i') : '08.00',
-                'name' => $r->name,
-                'type' => $r->type,
-                'description' => $r->description,
-            ])
-            ->toArray();
+        $key = 'dashboard:schedules:'.($event?->id ?? 'global');
+
+        return Cache::remember($key, 60, function () use ($event): array {
+            return Rundown::query()
+                ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
+                ->select(['id', 'date', 'name', 'type', 'description', 'order'])
+                ->whereBetween('date', [now()->startOfDay(), now()->endOfDay()])
+                ->orderBy('order')
+                ->take(6)
+                ->get()
+                ->map(fn (Rundown $r) => [
+                    'id' => $r->id,
+                    'time' => $r->date ? $r->date->format('H.i') : '08.00',
+                    'name' => $r->name,
+                    'type' => $r->type,
+                    'description' => $r->description,
+                ])
+                ->toArray();
+        });
     }
 
     /**
@@ -455,52 +501,286 @@ class DashboardMetricsService
      */
     public function getLatestActivities(?Event $event = null): array
     {
-        $activities = [];
+        $key = 'dashboard:activities:'.($event?->id ?? 'global');
 
-        $registrations = Registration::query()
-            ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
-            ->select(['id', 'contingent_id', 'created_at'])
-            ->with(['contingent:id,name,city'])
-            ->latest()
-            ->take(3)
-            ->get();
+        return Cache::remember($key, 60, function () use ($event): array {
+            $activities = [];
 
-        foreach ($registrations as $reg) {
-            $activities[] = [
-                'icon' => 'fa-user-plus',
-                'color' => '#27ae60',
-                'bg' => 'rgba(39,174,96,.12)',
-                'title' => 'Registrasi Baru — '.($reg->contingent->name ?? 'Kontingen'),
-                'desc' => ($reg->contingent->city ?? '-').' · '.$reg->created_at->diffForHumans(),
+            $registrations = Registration::query()
+                ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
+                ->select(['id', 'contingent_id', 'created_at'])
+                ->with(['contingent:id,name,city'])
+                ->latest()
+                ->take(3)
+                ->get();
+
+            foreach ($registrations as $reg) {
+                $activities[] = [
+                    'icon' => 'fa-user-plus',
+                    'color' => '#27ae60',
+                    'bg' => 'rgba(39,174,96,.12)',
+                    'title' => 'Registrasi Baru: '.($reg->contingent->name ?? 'Kontingen'),
+                    'desc' => ($reg->contingent->city ?? '-').' · '.$reg->created_at->diffForHumans(),
+                ];
+            }
+
+            $results = TournamentResult::query()
+                ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
+                ->select(['id', 'contingent_name', 'rank', 'created_at'])
+                ->latest()
+                ->take(3)
+                ->get();
+
+            foreach ($results as $res) {
+                $rankVal = $res->rank instanceof \BackedEnum ? (int) $res->rank->value : (int) $res->rank;
+                $rankName = match ($rankVal) {
+                    1 => 'Emas (Juara 1)',
+                    2 => 'Perak (Juara 2)',
+                    3 => 'Perunggu (Juara 3)',
+                    default => 'Peringkat '.$rankVal,
+                };
+
+                $activities[] = [
+                    'icon' => 'fa-medal',
+                    'color' => '#d4a843',
+                    'bg' => 'rgba(212,168,67,.12)',
+                    'title' => 'Hasil Pertandingan: '.$rankName,
+                    'desc' => $res->contingent_name.' · '.$res->created_at->diffForHumans(),
+                ];
+            }
+
+            return $activities;
+        });
+    }
+
+    /**
+     * Build the decision-focused operational summary for one event or all accessible events.
+     *
+     * @param  Collection<int, Event>  $events
+     * @param  array<string, mixed>  $stats
+     * @return array<string, mixed>
+     */
+    public function getOperationalSummary(?Event $event, Collection $events, array $stats): array
+    {
+        if (! $event instanceof Event) {
+            $eventOverview = $this->getEventOperationalOverview($events);
+            $focusEvent = collect($eventOverview)->firstWhere('attention_total', '>', 0);
+
+            return [
+                'mode' => 'global',
+                'events' => $eventOverview,
+                'focus' => $focusEvent ? [
+                    'title' => $focusEvent['name'].' memerlukan perhatian',
+                    'description' => $this->globalFocusDescription($focusEvent),
+                    'action_label' => 'Buka dashboard event',
+                    'action_url' => route('admin.dashboard', ['event_id' => $focusEvent['id']], absolute: false),
+                    'tone' => 'warning',
+                ] : [
+                    'title' => 'Seluruh event dalam kondisi terkendali',
+                    'description' => 'Tidak ada antrean verifikasi, drawing tertunda, atau partai tanpa jadwal pada event terdaftar.',
+                    'action_label' => 'Kelola daftar event',
+                    'action_url' => route('admin.master.event.index', absolute: false),
+                    'tone' => 'ready',
+                ],
             ];
         }
 
-        $results = TournamentResult::query()
-            ->when($event instanceof Event, fn (Builder $query) => $query->whereBelongsTo($event))
-            ->select(['id', 'contingent_name', 'rank', 'created_at'])
-            ->latest()
-            ->take(3)
-            ->get();
+        $key = "dashboard:operations:{$event->id}";
 
-        foreach ($results as $res) {
-            $rankVal = $res->rank instanceof \BackedEnum ? (int) $res->rank->value : (int) $res->rank;
-            $rankName = match ($rankVal) {
-                1 => 'Emas (Juara 1)',
-                2 => 'Perak (Juara 2)',
-                3 => 'Perunggu (Juara 3)',
-                default => 'Peringkat '.$rankVal,
-            };
+        return Cache::remember($key, 60, function () use ($event, $stats): array {
+            $totalCategories = EventMatchCategory::query()
+                ->whereBelongsTo($event)
+                ->where('is_active', true)
+                ->whereNull('merged_into_id')
+                ->count();
 
-            $activities[] = [
-                'icon' => 'fa-medal',
-                'color' => '#d4a843',
-                'bg' => 'rgba(212,168,67,.12)',
-                'title' => 'Hasil Pertandingan — '.$rankName,
-                'desc' => $res->contingent_name.' · '.$res->created_at->diffForHumans(),
+            $generatedCategories = TournamentDrawing::query()
+                ->whereBelongsTo($event)
+                ->whereIn('status', ['generated', 'published', 'in_progress', 'completed'])
+                ->count();
+
+            $matchStats = TournamentMatch::query()
+                ->whereBelongsTo($event)
+                ->where('is_bye', false)
+                ->selectRaw('count(*) as total, count(case when scheduled_start_at is not null then 1 end) as scheduled')
+                ->first();
+
+            $totalMatches = (int) ($matchStats->total ?? 0);
+            $scheduledMatches = (int) ($matchStats->scheduled ?? 0);
+            $ungeneratedCategories = max(0, $totalCategories - $generatedCategories);
+            $unscheduledMatches = max(0, $totalMatches - $scheduledMatches);
+            $courtsCount = $event->courts()->where('is_active', true)->count();
+            $sessionsCount = $event->rundowns()->where('is_match_session', true)->count();
+
+            $focus = $this->eventFocus(
+                $event,
+                (int) ($stats['pending_count'] ?? 0),
+                $ungeneratedCategories,
+                $unscheduledMatches,
+                $courtsCount,
+                $sessionsCount,
+            );
+
+            return [
+                'mode' => 'event',
+                'focus' => $focus,
+                'drawing' => [
+                    'total_categories' => $totalCategories,
+                    'generated_categories' => $generatedCategories,
+                    'ungenerated_categories' => $ungeneratedCategories,
+                ],
+                'schedule' => [
+                    'total_matches' => $totalMatches,
+                    'scheduled_matches' => $scheduledMatches,
+                    'unscheduled_matches' => $unscheduledMatches,
+                    'courts_count' => $courtsCount,
+                    'sessions_count' => $sessionsCount,
+                ],
+            ];
+        });
+    }
+
+    /**
+     * @param  Collection<int, Event>  $events
+     * @return list<array<string, mixed>>
+     */
+    private function getEventOperationalOverview(Collection $events): array
+    {
+        return Cache::remember('dashboard:event-overview:global', 60, function () use ($events): array {
+            $eventIds = $events->pluck('id')->values();
+
+            if ($eventIds->isEmpty()) {
+                return [];
+            }
+
+            $registrationStats = Registration::query()
+                ->whereIn('event_id', $eventIds)
+                ->selectRaw('event_id, count(*) as total, count(case when status = ? then 1 end) as pending', [RegistrationStatus::Pending->value])
+                ->groupBy('event_id')
+                ->get()
+                ->keyBy('event_id');
+
+            $categoryStats = EventMatchCategory::query()
+                ->whereIn('event_id', $eventIds)
+                ->where('is_active', true)
+                ->whereNull('merged_into_id')
+                ->selectRaw('event_id, count(*) as total')
+                ->groupBy('event_id')
+                ->get()
+                ->keyBy('event_id');
+
+            $drawingStats = TournamentDrawing::query()
+                ->whereIn('event_id', $eventIds)
+                ->whereIn('status', ['generated', 'published', 'in_progress', 'completed'])
+                ->selectRaw('event_id, count(*) as generated')
+                ->groupBy('event_id')
+                ->get()
+                ->keyBy('event_id');
+
+            $matchStats = TournamentMatch::query()
+                ->whereIn('event_id', $eventIds)
+                ->where('is_bye', false)
+                ->selectRaw('event_id, count(*) as total, count(case when scheduled_start_at is null then 1 end) as unscheduled')
+                ->groupBy('event_id')
+                ->get()
+                ->keyBy('event_id');
+
+            return $events->map(function (Event $event) use ($registrationStats, $categoryStats, $drawingStats, $matchStats): array {
+                $registrations = $registrationStats->get($event->id);
+                $categories = $categoryStats->get($event->id);
+                $drawings = $drawingStats->get($event->id);
+                $matches = $matchStats->get($event->id);
+                $totalCategories = (int) ($categories->total ?? 0);
+                $generatedCategories = (int) ($drawings->generated ?? 0);
+                $pendingRegistrations = (int) ($registrations->pending ?? 0);
+                $unscheduledMatches = (int) ($matches->unscheduled ?? 0);
+                $ungeneratedCategories = max(0, $totalCategories - $generatedCategories);
+
+                return [
+                    'id' => $event->id,
+                    'name' => $event->name,
+                    'city' => $event->city,
+                    'start_date' => $event->start_date?->format('Y-m-d'),
+                    'end_date' => $event->end_date?->format('Y-m-d'),
+                    'is_active' => (bool) $event->is_active,
+                    'registrations_count' => (int) ($registrations->total ?? 0),
+                    'pending_registrations' => $pendingRegistrations,
+                    'total_categories' => $totalCategories,
+                    'generated_categories' => $generatedCategories,
+                    'ungenerated_categories' => $ungeneratedCategories,
+                    'total_matches' => (int) ($matches->total ?? 0),
+                    'unscheduled_matches' => $unscheduledMatches,
+                    'attention_total' => $pendingRegistrations + $ungeneratedCategories + $unscheduledMatches,
+                ];
+            })
+                ->sortByDesc('attention_total')
+                ->values()
+                ->all();
+        });
+    }
+
+    /** @return array{title: string, description: string, action_label: string, action_url: string, tone: string} */
+    private function eventFocus(Event $event, int $pendingRegistrations, int $ungeneratedCategories, int $unscheduledMatches, int $courtsCount, int $sessionsCount): array
+    {
+        if ($pendingRegistrations > 0) {
+            return [
+                'title' => number_format($pendingRegistrations, 0, ',', '.').' berkas menunggu verifikasi',
+                'description' => 'Selesaikan pemeriksaan berkas agar komposisi peserta event tetap akurat.',
+                'action_label' => 'Buka verifikasi berkas',
+                'action_url' => route('admin.pendaftaran.verifikasi', ['event_id' => $event->id], absolute: false),
+                'tone' => 'warning',
             ];
         }
 
-        return $activities;
+        if ($ungeneratedCategories > 0) {
+            return [
+                'title' => number_format($ungeneratedCategories, 0, ',', '.').' kategori belum memiliki bagan',
+                'description' => 'Periksa kelayakan kategori lalu bentuk bagan pertandingan.',
+                'action_label' => 'Buka Drawing',
+                'action_url' => route('admin.pertandingan.drawing', ['event_id' => $event->id], absolute: false),
+                'tone' => 'warning',
+            ];
+        }
+
+        if ($unscheduledMatches > 0) {
+            return [
+                'title' => number_format($unscheduledMatches, 0, ',', '.').' partai belum mendapat slot',
+                'description' => 'Atur sesi dan lapangan sampai seluruh partai memiliki waktu pertandingan.',
+                'action_label' => 'Selesaikan jadwal',
+                'action_url' => route('admin.pertandingan.schedule', ['event_id' => $event->id], absolute: false),
+                'tone' => 'critical',
+            ];
+        }
+
+        if ($courtsCount === 0 || $sessionsCount === 0) {
+            return [
+                'title' => 'Perangkat jadwal belum lengkap',
+                'description' => 'Tambahkan lapangan aktif dan sesi pertandingan pada pengaturan event.',
+                'action_label' => 'Buka pengaturan event',
+                'action_url' => route('admin.master.event.detail', ['event' => $event->id], absolute: false),
+                'tone' => 'warning',
+            ];
+        }
+
+        return [
+            'title' => 'Operasional event dalam kondisi siap',
+            'description' => 'Tidak ada antrean verifikasi, drawing tertunda, atau partai tanpa jadwal.',
+            'action_label' => 'Tinjau jadwal',
+            'action_url' => route('admin.pertandingan.schedule', ['event_id' => $event->id], absolute: false),
+            'tone' => 'ready',
+        ];
+    }
+
+    /** @param array<string, mixed> $event */
+    private function globalFocusDescription(array $event): string
+    {
+        $issues = collect([
+            $event['pending_registrations'] > 0 ? number_format($event['pending_registrations'], 0, ',', '.').' berkas belum diverifikasi' : null,
+            $event['ungenerated_categories'] > 0 ? number_format($event['ungenerated_categories'], 0, ',', '.').' kategori belum memiliki bagan' : null,
+            $event['unscheduled_matches'] > 0 ? number_format($event['unscheduled_matches'], 0, ',', '.').' partai belum terjadwal' : null,
+        ])->filter()->values();
+
+        return $issues->join(', ', ', dan ').'.';
     }
 
     private function scopeAthletesToEvent(Builder $query, ?Event $event): Builder

@@ -1,0 +1,10 @@
+# Business rules
+
+Basis: working tree at `4c536a1cad137ffa832460b1de6e878d90ff5fb6` on 2026-11-30. Explicit repo rules and selected code/test sources. Feature tests were identified without execution.
+
+- **Concurrent events.** More than one event may be active, including events with overlapping dates. Activating one must not deactivate another. Registration and tournament menus retain an explicit event UUID, and `tenantEvent` governs tenant mode. [Repo rule](../../../.ai/rules/general.md) · [Concurrent event tests](../../../tests/Feature/ConcurrentAdminEventContextTest.php)
+- **Verified registrations.** A verified registration is read-only to its contingent owner across mutation endpoints and UI. Super Admin, Admin, and the event's responsible/admin/staff roles may correct it. Rejection reopens contingent editing. Apply both scoped repo rules when changing this workflow. [Server rule](../../../.ai/rules/admin-registration.md) · [Page rule](../../../.ai/rules/pages-admin-registration.md)
+- **Tenant access.** The inspected middleware rejects a bound event that differs from the resolved tenant and restricts viewer writes with a tenant-exit exception. Apply the current route and policy checks for each use case. [Tenant middleware](../../../app/Http/Middleware/ResolveEventTenant.php) · [Event policy](../../../app/Policies/EventPolicy.php) · [Access tests](../../../tests/Feature/AdminEventTenantAccessTest.php)
+- **Operational rules.** Registration verification and payment have separate mutation routes. Competition rules must be checked against the owning service, tests, and applicable regulations before changes. The Festival SRS and timer status are domain references with their own scope. [Routes](../../../routes/web.php) · [Payment tests](../../../tests/Feature/AdminRegistrationPaymentTest.php) · [Festival SRS](../../md/SRS_Festival_Mode_Smart_PERKEMI_V2.md) · [Timer status](../../../md/analisis-timer-panitera-court-monitor/IMPLEMENTATION_STATUS.md)
+
+Open questions: the complete role/action matrix and scoring, tie-resolution, festival, eligibility, publication, and quota invariants still need validation before those workflows are modified.

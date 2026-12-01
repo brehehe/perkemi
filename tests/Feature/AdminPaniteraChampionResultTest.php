@@ -451,12 +451,13 @@ test('Panitera page provides match details: matches for randori and embuData for
 
     $p1 = championResultParticipant(1);
     $p2 = championResultParticipant(2);
-    createChampionRandoriMatch($event, $randoriCat, $randoriDrawing, 'Grand Final', 1, $p1, $p2);
+    $bye = createChampionRandoriMatch($event, $randoriCat, $randoriDrawing, 'Grand Final', 1, $p1, $p2);
+    $bye->update(['is_bye' => true, 'status' => 'pending']);
     createChampionEmbuParticipantMatch($event, $embuCat, $embuDrawing, 1);
     createChampionEmbuParticipantMatch($event, $embuCat, $embuDrawing, 2);
 
     // Check Randori shows matches
-    $this->actingAs($user)
+    $response = $this->actingAs($user)
         ->get("/admin/panitera/scoring/champions?event_id={$event->id}&category={$randoriCat->id}")
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
@@ -465,6 +466,17 @@ test('Panitera page provides match details: matches for randori and embuData for
             ->has('matches', 1)
             ->where('embuData', null)
         );
+
+    expect($bye->fresh()->status)->toBe('pending');
+
+    $this->get(route('admin.panitera.champions.index', ['event_id' => $event->id, 'category' => $embuCat->id]), [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $response->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Panitera/ChampionResults',
+        'X-Inertia-Partial-Data' => 'selectedCategory,championship,matches,embuData,filters',
+    ])->assertOk()
+        ->assertJsonPath('props.selectedCategory', $embuCat->id)
+        ->assertJsonMissingPaths(['props.categories', 'props.summary', 'props.events']);
 
     // Check Embu shows embuData
     $this->actingAs($user)

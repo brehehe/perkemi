@@ -1,3 +1,4 @@
+import MasterListSearch, { MasterListSummary, useMasterList } from '@/Components/Admin/MasterListControls';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useState } from 'react';
@@ -13,10 +14,10 @@ export default function OfficialIndex({
     filters = { search: '', role: 'all', contingent_id: 'all', gender: 'all' },
     auth = {},
 }) {
-    const [searchTerm, setSearchTerm] = useState(filters.search || '');
-    const [selectedRole, setSelectedRole] = useState(filters.role || 'all');
-    const [selectedContingent, setSelectedContingent] = useState(filters.contingent_id || 'all');
-    const [selectedGender, setSelectedGender] = useState(filters.gender || 'all');
+    const list = useMasterList({ url: '/admin/master/official', only: ['officials'], appliedSearch: filters.search });
+    const selectedRole = filters.role || 'all';
+    const selectedContingent = filters.contingent_id || 'all';
+    const selectedGender = filters.gender || 'all';
 
     // Modals state
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -45,40 +46,9 @@ export default function OfficialIndex({
         notes: '',
     });
 
-    const handleFilter = (newFilters = {}) => {
-        const queryParams = {
-            search: newFilters.search !== undefined ? newFilters.search : searchTerm,
-            role: newFilters.role !== undefined ? newFilters.role : selectedRole,
-            contingent_id: newFilters.contingent_id !== undefined ? newFilters.contingent_id : selectedContingent,
-            gender: newFilters.gender !== undefined ? newFilters.gender : selectedGender,
-        };
-
-        router.get('/admin/master/official', queryParams, { preserveState: true, replace: true });
-    };
-
-    const handleSearchSubmit = (e) => {
-        e.preventDefault();
-        handleFilter({ search: searchTerm });
-    };
-
-    const handleGenderTabClick = (genderKey) => {
-        setSelectedGender(genderKey);
-        handleFilter({ gender: genderKey });
-    };
-
-    const handlePageChange = (page) => {
-        router.get(
-            '/admin/master/official',
-            {
-                search: searchTerm,
-                role: selectedRole,
-                contingent_id: selectedContingent,
-                gender: selectedGender,
-                page,
-            },
-            { preserveState: true, replace: true }
-        );
-    };
+    const handleFilter = (newFilters = {}) => list.visit({ ...filters, search: list.search, ...newFilters });
+    const handlePageChange = (page) => list.visit({ ...filters, page });
+    const handleGenderTabClick = (gender) => handleFilter({ gender });
 
     const openCreateModal = () => {
         reset();
@@ -213,87 +183,18 @@ export default function OfficialIndex({
                 </div>
             </div>
 
-            {/* ════ STATS METRICS (4 CARDS) ════ */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Official</span>
-                        <div className="size-8 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[#c0392b] flex items-center justify-center text-xs border border-rose-100 dark:border-rose-900/30">
-                            <i className="fa-solid fa-id-badge"></i>
-                        </div>
-                    </div>
-                    <p className="font-sans font-extrabold text-2xl text-slate-900 dark:text-white tracking-tight mt-2 tabular-nums">
-                        {stats.total_officials || 0}
-                    </p>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-                        Semua jabatan terdaftar
-                    </span>
-                </div>
-
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Manajer Tim</span>
-                        <div className="size-8 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 flex items-center justify-center text-xs border border-purple-100 dark:border-purple-900/30">
-                            <i className="fa-solid fa-user-tie"></i>
-                        </div>
-                    </div>
-                    <p className="font-sans font-extrabold text-2xl text-purple-700 dark:text-purple-300 tracking-tight mt-2 tabular-nums">
-                        {stats.total_managers || 0}
-                    </p>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-                        Penanggung jawab kontingen
-                    </span>
-                </div>
-
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Pelatih & Asisten</span>
-                        <div className="size-8 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 flex items-center justify-center text-xs border border-teal-100 dark:border-teal-900/30">
-                            <i className="fa-solid fa-chalkboard-user"></i>
-                        </div>
-                    </div>
-                    <p className="font-sans font-extrabold text-2xl text-teal-700 dark:text-teal-300 tracking-tight mt-2 tabular-nums">
-                        {stats.total_coaches || 0}
-                    </p>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-                        Pelatih teknik dan fisik
-                    </span>
-                </div>
-
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Tim Medis</span>
-                        <div className="size-8 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 flex items-center justify-center text-xs border border-rose-100 dark:border-rose-900/30">
-                            <i className="fa-solid fa-kit-medical"></i>
-                        </div>
-                    </div>
-                    <p className="font-sans font-extrabold text-2xl text-rose-700 dark:text-rose-300 tracking-tight mt-2 tabular-nums">
-                        {stats.total_medics || 0}
-                    </p>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-                        Tenaga kesehatan & fisioterapi
-                    </span>
-                </div>
-            </div>
+            <MasterListSummary metrics={[['Total ofisial', stats.total_officials], ['Manajer', stats.total_managers], ['Pelatih', stats.total_coaches], ['Tim medis', stats.total_medics]]} />
 
             {/* ════ TOOLBAR & FILTER SECTION ════ */}
             <div className="p-4 rounded-2xl border border-[#ede9e1] bg-white shadow-xs mb-6 space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                     {/* Search Bar */}
-                    <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md">
-                        <Input
-                            value={searchTerm}
-                            onChange={(event) => setSearchTerm(event.target.value)}
-                            placeholder="Cari nama official, telepon, kontingen..."
-                            iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />}
-                            clearable
-                            onClear={() => {
-                                setSearchTerm('');
-                                handleFilter({ search: '' });
-                            }}
-                            size="sm"
-                        />
-                    </form>
+                    <MasterListSearch
+                        list={list}
+                        label="Cari ofisial"
+                        placeholder="Cari nama official, telepon, kontingen..."
+                        applySearch={(search) => handleFilter({ search })}
+                    />
 
                     {/* Filter Dropdowns */}
                     <div className="flex items-center gap-2 flex-wrap">
@@ -311,10 +212,11 @@ export default function OfficialIndex({
                                         sublabel: con.city,
                                     })),
                                 ]}
+                                disabled={list.pendingQuery !== null}
                                 value={selectedContingent}
                                 onChange={(val) => {
                                     const nextVal = val || 'all';
-                                    setSelectedContingent(nextVal);
+
                                     handleFilter({ contingent_id: nextVal });
                                 }}
                             />
@@ -335,25 +237,23 @@ export default function OfficialIndex({
                                     { value: 'Tim Medis', label: 'Tim Medis' },
                                     { value: 'Ofisial Tim', label: 'Ofisial Tim' },
                                 ]}
+                                disabled={list.pendingQuery !== null}
                                 value={selectedRole}
                                 onChange={(val) => {
                                     const nextVal = val || 'all';
-                                    setSelectedRole(nextVal);
+
                                     handleFilter({ role: nextVal });
                                 }}
                             />
                         </div>
 
                         {/* Reset Filter Button */}
-                        {(searchTerm || selectedRole !== 'all' || selectedContingent !== 'all' || selectedGender !== 'all') && (
+                        {(list.search || selectedRole !== 'all' || selectedContingent !== 'all' || selectedGender !== 'all') && (
                             <Button variant="unstyled" size="none"
                                 type="button"
                                 onClick={() => {
-                                    setSearchTerm('');
-                                    setSelectedRole('all');
-                                    setSelectedContingent('all');
-                                    setSelectedGender('all');
-                                    router.get('/admin/master/official', {}, { preserveState: true, replace: true });
+                                    list.setSearch('');
+                                    list.visit({});
                                 }}
                                 className="px-3 py-2 rounded-xl border border-[#ede9e1] text-xs font-semibold text-[#c0392b] hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
                             >
@@ -375,6 +275,8 @@ export default function OfficialIndex({
                         <Button variant="unstyled" size="none"
                             key={tab.key}
                             type="button"
+                            aria-pressed={selectedGender === tab.key}
+                            disabled={list.pendingQuery !== null}
                             onClick={() => handleGenderTabClick(tab.key)}
                             className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${selectedGender === tab.key
                                     ? 'bg-[#c0392b] text-white shadow-xs'
@@ -410,7 +312,7 @@ export default function OfficialIndex({
                 </div>
             ) : (
                 <div className="mb-6 rounded-2xl border border-[#ede9e1] bg-white shadow-xs overflow-hidden">
-                    <TableContainer ariaLabel="Tabel data">
+                    <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel data">
                         <table className="responsive-data-table whitespace-nowrap w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="bg-[#faf8f5] border-b border-[#ede9e1] text-[#8c827a] uppercase text-[10px] font-semibold tracking-wider whitespace-nowrap">
@@ -548,6 +450,7 @@ export default function OfficialIndex({
                         <Pagination
                             pagination={officials}
                             label="official"
+                            disabled={list.pendingQuery !== null}
                             onPageChange={handlePageChange}
                         />
                     )}

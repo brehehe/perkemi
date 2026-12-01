@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Event;
+use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -8,7 +9,7 @@ use Inertia\Testing\AssertableInertia as Assert;
 uses(RefreshDatabase::class);
 
 test('admin can access all operational workflow pages in the sidebar', function (string $url, string $component) {
-    $user = User::factory()->create();
+    $user = User::factory()->create()->assignRole(Role::findOrCreate('Admin', 'web'));
 
     Event::create([
         'name' => 'Kejurnas Shorinji Kempo 2026',

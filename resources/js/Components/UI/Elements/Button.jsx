@@ -1,7 +1,9 @@
 export default function Button({
+    as: Component = 'button',
     type = 'button',
-    variant = 'primary', // primary, secondary, outline, ghost, danger, gold, dark, unstyled
+    variant = 'primary', // primary, secondary, outline, ghost, danger, gold, dark, emerald, unstyled
     size = 'md', // none, xs, sm, md, lg
+    pill = false,
     loading = false,
     disabled = false,
     iconLeft = null,
@@ -15,10 +17,10 @@ export default function Button({
 
     const sizeStyles = {
         none: '',
-        xs: 'min-h-11 text-[11px] px-2.5 py-1 rounded-md gap-1.5 sm:min-h-8',
-        sm: 'min-h-11 text-xs px-3 py-1.5 rounded-lg gap-2 sm:min-h-9',
-        md: 'min-h-11 text-xs md:text-sm px-3.5 py-2.5 rounded-xl gap-2',
-        lg: 'min-h-12 text-sm md:text-base px-5 py-3 rounded-xl gap-2.5',
+        xs: `min-h-8 text-[11px] px-2.5 py-1 ${pill ? 'rounded-full' : 'rounded-md'} gap-1.5`,
+        sm: `min-h-9 text-xs px-3.5 py-1.5 ${pill ? 'rounded-2xl' : 'rounded-lg'} gap-2`,
+        md: `min-h-10 text-xs font-semibold px-4.5 py-2 ${pill ? 'rounded-2xl' : 'rounded-xl'} gap-2`,
+        lg: `min-h-12 text-sm md:text-base px-5 py-3 ${pill ? 'rounded-2xl' : 'rounded-xl'} gap-2.5`,
     };
 
     const variantStyles = {
@@ -36,18 +38,26 @@ export default function Button({
         gold:
             'bg-[#d4a843] hover:bg-[#c39735] active:bg-[#b08627] text-slate-950 font-bold shadow-xs focus-visible:outline-[#d4a843]',
         dark:
-            'bg-[#0f0d0b] hover:bg-[#25201b] active:bg-black text-white shadow-xs focus-visible:outline-[#0f0d0b]',
+            'bg-[#18181b] hover:bg-[#27272a] active:bg-black text-white border border-slate-800 shadow-xs focus-visible:outline-slate-700',
+        emerald:
+            'bg-emerald-50 hover:bg-emerald-100 active:bg-emerald-200 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shadow-2xs focus-visible:outline-emerald-600',
     };
 
     const isUnstyled = variant === 'unstyled';
+    const computedClass = `${isUnstyled ? '' : baseStyles} ${sizeStyles[size] ?? sizeStyles.md} ${variantStyles[variant] ?? variantStyles.primary} ${className}`;
+
+    const componentProps = {
+        className: computedClass,
+        disabled: disabled || loading,
+        ...props,
+    };
+
+    if (Component === 'button') {
+        componentProps.type = type;
+    }
 
     return (
-        <button
-            type={type}
-            disabled={disabled || loading}
-            className={`${isUnstyled ? '' : baseStyles} ${sizeStyles[size] ?? sizeStyles.md} ${variantStyles[variant] ?? variantStyles.primary} ${className}`}
-            {...props}
-        >
+        <Component {...componentProps}>
             {isUnstyled ? (
                 children
             ) : (
@@ -55,12 +65,12 @@ export default function Button({
                     {loading ? (
                         <i className="fa-solid fa-circle-notch animate-spin"></i>
                     ) : (
-                        iconLeft && <span className="shrink-0">{iconLeft}</span>
+                        iconLeft && <span className="shrink-0 flex items-center">{iconLeft}</span>
                     )}
                     <span>{children}</span>
-                    {!loading && iconRight && <span className="shrink-0">{iconRight}</span>}
+                    {!loading && iconRight && <span className="shrink-0 flex items-center">{iconRight}</span>}
                 </>
             )}
-        </button>
+        </Component>
     );
 }

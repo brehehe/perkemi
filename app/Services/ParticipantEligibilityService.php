@@ -34,8 +34,13 @@ class ParticipantEligibilityService
             return null;
         }
 
+        $startYear = (int) ($event->participant_rules['academic_year_start'] ?? 0);
+        if ($startYear === 0) {
+            return null;
+        }
+
         return (in_array($athlete->school_level, ['SMP', 'MTs'], true) ? 7 : 10)
-            + (int) ($event->participant_rules['academic_year_start'] ?? 0) - $athlete->school_entry_year;
+            + $startYear - $athlete->school_entry_year;
     }
 
     /** @return array<string, string> */
@@ -44,20 +49,26 @@ class ParticipantEligibilityService
         if (! $this->enabled($event)) {
             return [];
         }
-        $rules = $event->participant_rules;
+        $rules = $event->participant_rules ?? [];
         $errors = [];
-        $reference = CarbonImmutable::parse($rules['age_reference_date']);
-        if (! $athlete->birth_date) {
-            $errors['birth_date'] = 'Tanggal lahir wajib diisi untuk persyaratan event ini.';
-        } else {
-            $birth = CarbonImmutable::instance($athlete->birth_date);
-            if ($birth->gt($reference) || $birth->addYearsNoOverflow((int) $rules['max_age_years'] + 1)->lte($reference)) {
-                $errors['birth_date'] = "Usia maksimal {$rules['max_age_years']} tahun pada ".$reference->translatedFormat('d F Y').'.';
-            }
-            if (! empty($rules['birth_date_from']) && $birth->lt($rules['birth_date_from'])) {
-                $errors['birth_date'] = 'Tanggal lahir paling awal yang diizinkan adalah '.CarbonImmutable::parse($rules['birth_date_from'])->translatedFormat('d F Y').'.';
+        $refDate = $rules['age_reference_date'] ?? null;
+        $maxAgeYears = $rules['max_age_years'] ?? null;
+
+        if ($refDate && $maxAgeYears !== null) {
+            $reference = CarbonImmutable::parse($refDate);
+            if (! $athlete->birth_date) {
+                $errors['birth_date'] = 'Tanggal lahir wajib diisi untuk persyaratan event ini.';
+            } else {
+                $birth = CarbonImmutable::instance($athlete->birth_date);
+                if ($birth->gt($reference) || $birth->addYearsNoOverflow((int) $maxAgeYears + 1)->lte($reference)) {
+                    $errors['birth_date'] = "Usia maksimal {$maxAgeYears} tahun pada ".$reference->translatedFormat('d F Y').'.';
+                }
+                if (! empty($rules['birth_date_from']) && $birth->lt($rules['birth_date_from'])) {
+                    $errors['birth_date'] = 'Tanggal lahir paling awal yang diizinkan adalah '.CarbonImmutable::parse($rules['birth_date_from'])->translatedFormat('d F Y').'.';
+                }
             }
         }
+
         if (! trim((string) $athlete->school_name)) {
             $errors['school_name'] = 'Nama sekolah aktif wajib diisi.';
         }
@@ -69,13 +80,13 @@ class ParticipantEligibilityService
         }
         if (! $athlete->school_grade) {
             $errors['school_grade'] = 'Kelas pada tahun ajaran event wajib diisi.';
-        } elseif ($athlete->school_grade > (int) $rules['max_school_grade']) {
+        } elseif (isset($rules['max_school_grade']) && $athlete->school_grade > (int) $rules['max_school_grade']) {
             $errors['school_grade'] = 'Maksimal kelas '.$this->gradeLabel((int) $rules['max_school_grade']).'; kelas '.$this->gradeLabel($athlete->school_grade).' tidak diizinkan meskipun usia memenuhi.';
         } elseif (in_array($athlete->school_level, ['SMP', 'MTs'], true) ? ! in_array($athlete->school_grade, [7, 8, 9], true) : ! in_array($athlete->school_grade, [10, 11, 12, 13], true)) {
             $errors['school_grade'] = 'Kelas tidak sesuai dengan jenjang sekolah.';
         }
         $expected = $this->expectedGrade($event, $athlete);
-        if ($expected !== null && $athlete->school_grade && $expected !== $athlete->school_grade) {
+        if ($expected !== null && $athlete->school_grade && $expected !== $athlete->school_grade && ! empty($rules['academic_year_start'])) {
             $errors['school_entry_year'] = "Tahun masuk menunjukkan kelas {$this->gradeLabel($expected)} pada tahun ajaran {$rules['academic_year_start']}/".($rules['academic_year_start'] + 1).'. Periksa kelas dan tahun masuk; hubungi panitia jika riwayat pendidikan berbeda.';
         }
 
@@ -96,11 +107,19 @@ class ParticipantEligibilityService
             return;
         }
         $this->validateProfile($event, $athlete);
-        $rules = $event->participant_rules;
+        $rules = $event->participant_rules ?? [];
         $type = $category->type === 'embu' ? 'embu' : 'randori';
-        $months = (int) $rules[$type.'_min_age_months'];
+        $minAgeKey = $type.'_min_age_months';
+        if (! isset($rules[$minAgeKey])) {
+            return;
+        }
+        $months = (int) $rules[$minAgeKey];
+        $refDate = $rules['age_reference_date'] ?? null;
+        if (! $refDate) {
+            return;
+        }
         $oldEnough = CarbonImmutable::instance($athlete->birth_date)->addMonthsNoOverflow($months)
-            ->lte(CarbonImmutable::parse($rules['age_reference_date']));
+            ->lte(CarbonImmutable::parse($refDate));
         $schoolAlternative = $type === 'embu' && ! empty($rules['embu_min_school_grade'])
             && $athlete->school_grade >= (int) $rules['embu_min_school_grade'];
         if (! $oldEnough && ! $schoolAlternative) {
@@ -173,19 +192,47 @@ class ParticipantEligibilityService
         if (! $this->enabled($event)) {
             return [];
         }
-        $rules = $event->participant_rules;
-        $lines = [
-            'Maksimal usia '.$rules['max_age_years'].' tahun pada '.CarbonImmutable::parse($rules['age_reference_date'])->translatedFormat('d F Y').'.',
-            'Pelajar aktif maksimal kelas '.$this->gradeLabel((int) $rules['max_school_grade']).' pada tahun ajaran '.$rules['academic_year_start'].'/'.($rules['academic_year_start'] + 1).'.',
-            'Embu: minimal usia '.$this->ageLabel((int) $rules['embu_min_age_months']).(! empty($rules['embu_min_school_grade']) ? ' atau minimal kelas '.$this->gradeLabel((int) $rules['embu_min_school_grade']).($rules['embu_min_school_grade'] <= 9 ? ' SMP/sederajat' : ' SMA/sederajat') : '').'.',
-            'Randori: minimal usia '.$this->ageLabel((int) $rules['randori_min_age_months']).'.',
-        ];
+        $rules = $event->participant_rules ?? [];
+        $lines = [];
+
+        if (isset($rules['max_age_years']) && ! empty($rules['age_reference_date'])) {
+            $lines[] = 'Maksimal usia '.$rules['max_age_years'].' tahun pada '.CarbonImmutable::parse($rules['age_reference_date'])->translatedFormat('d F Y').'.';
+        }
+
+        if (isset($rules['max_school_grade']) && ! empty($rules['academic_year_start'])) {
+            $lines[] = 'Pelajar aktif maksimal kelas '.$this->gradeLabel((int) $rules['max_school_grade']).' pada tahun ajaran '.$rules['academic_year_start'].'/'.($rules['academic_year_start'] + 1).'.';
+        }
+
+        if (isset($rules['embu_min_age_months'])) {
+            $lines[] = 'Embu: minimal usia '.$this->ageLabel((int) $rules['embu_min_age_months']).(! empty($rules['embu_min_school_grade']) ? ' atau minimal kelas '.$this->gradeLabel((int) $rules['embu_min_school_grade']).($rules['embu_min_school_grade'] <= 9 ? ' SMP/sederajat' : ' SMA/sederajat') : '').'.';
+        }
+
+        if (isset($rules['randori_min_age_months'])) {
+            $lines[] = 'Randori: minimal usia '.$this->ageLabel((int) $rules['randori_min_age_months']).'.';
+        }
+
         if (! empty($rules['birth_date_from'])) {
             $lines[] = 'Lahir pada atau setelah '.CarbonImmutable::parse($rules['birth_date_from'])->translatedFormat('d F Y').'.';
         }
-        $lines[] = ($rules['require_school_document'] ?? false)
-            ? 'Surat keterangan sekolah aktif / rapor yang mencantumkan kelas dan tahun masuk wajib diunggah.'
-            : 'Surat keterangan sekolah aktif / rapor bersifat opsional; data sekolah dapat diverifikasi tanpa unggahan dokumen.';
+
+        if (! empty($rules['max_categories_per_athlete'])) {
+            $lines[] = 'Maksimal '.$rules['max_categories_per_athlete'].' nomor pertandingan per atlet.';
+        }
+
+        if (! empty($rules['allow_cross_age_group_embu'])) {
+            $lines[] = 'Diperbolehkan bermain lintas kelompok usia untuk kategori Embu beregu/pasangan (mengikuti kelompok usia tertua).';
+        }
+
+        if (! empty($rules['bpjs_insurance_fee'])) {
+            $lines[] = 'Iuran asuransi BPJS Ketenagakerjaan: Rp '.number_format((float) $rules['bpjs_insurance_fee'], 0, ',', '.').' per atlet.';
+        }
+
+        if (isset($rules['require_school_document'])) {
+            $lines[] = $rules['require_school_document']
+                ? 'Surat keterangan sekolah aktif / rapor yang mencantumkan kelas dan tahun masuk wajib diunggah.'
+                : 'Surat keterangan sekolah aktif / rapor bersifat opsional; data sekolah dapat diverifikasi tanpa unggahan dokumen.';
+        }
+
         if ($rules['require_school_verification'] ?? false) {
             $lines[] = 'Data sekolah dan kelas wajib diverifikasi admin atau penanggung jawab event sebelum registrasi disetujui.';
         }

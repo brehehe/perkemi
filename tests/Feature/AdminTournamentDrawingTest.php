@@ -137,6 +137,19 @@ test('renders only the active tenant event match categories and eligible drawing
         'athlete_id' => $eligibleAthlete->id,
         'event_match_category_id' => $matchCategory->id,
     ]);
+    $deletedAthlete = Athlete::create([
+        'contingent_id' => $tenantContingent->id,
+        'name' => 'Kenshi Terhapus',
+        'gender' => 'male',
+        'kyu_dan' => 'Kyu 1',
+        'weight' => 60,
+    ]);
+    AthleteMatchCategoryEntry::create([
+        'event_id' => $event->id,
+        'athlete_id' => $deletedAthlete->id,
+        'event_match_category_id' => $matchCategory->id,
+    ]);
+    $deletedAthlete->delete();
     Athlete::create([
         'contingent_id' => $tenantContingent->id,
         'name' => 'Kenshi Terlalu Berat',
@@ -156,13 +169,16 @@ test('renders only the active tenant event match categories and eligible drawing
         ->get("http://kejurda-drawing-2026.localhost/admin/pertandingan/drawing?category={$matchCategory->id}")
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Tournament/Drawing')
-            ->has('categories', 1)
-            ->where('categories.0.id', $matchCategory->id)
-            ->where('categories.0.name', 'Randori Putra Kelas 55–65 kg')
             ->where('selectedCategory', $matchCategory->id)
-            ->has('contestants', 1)
-            ->where('contestants.0.id', $eligibleAthlete->id)
-            ->where('contestants.0.name', 'Kenshi Layak Drawing')
+            ->missing('drawingBoard')
+            ->loadDeferredProps('drawing-board', fn (Assert $deferred) => $deferred
+                ->has('drawingBoard.categories', 1)
+                ->where('drawingBoard.categories.0.id', $matchCategory->id)
+                ->where('drawingBoard.categories.0.name', 'Randori Putra Kelas 55–65 kg')
+                ->where('drawingBoard.categories.0.participant_count', 1)
+                ->has('drawingBoard.contestants', 1)
+                ->where('drawingBoard.contestants.0.id', $eligibleAthlete->id)
+                ->where('drawingBoard.contestants.0.name', 'Kenshi Layak Drawing'))
         );
 });
 
@@ -321,14 +337,16 @@ test('drawing matches include participant contingents schedule and court', funct
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Tournament/Drawing')
-            ->has('matches', 3)
-            ->where('matches.0.aka_label', fn ($val) => ! empty($val))
-            ->where('matches.0.aka_contingent', fn ($val) => str_contains($val, 'Kontingen Garuda'))
-            ->where('matches.0.shiro_contingent', fn ($val) => str_contains($val, 'Kontingen Garuda'))
-            ->where('matches.0.court', 'Court Utama')
-            ->where('matches.0.session', 'Sesi Pagi')
-            ->where('matches.0.scheduled_start_formatted', fn ($value) => filled($value))
-            ->where('matches.0.scheduled_end_formatted', fn ($value) => filled($value)));
+            ->missing('drawingBoard')
+            ->loadDeferredProps('drawing-board', fn (Assert $deferred) => $deferred
+                ->has('drawingBoard.matches', 3)
+                ->where('drawingBoard.matches.0.aka_label', fn ($val) => ! empty($val))
+                ->where('drawingBoard.matches.0.aka_contingent', fn ($val) => str_contains($val, 'Kontingen Garuda'))
+                ->where('drawingBoard.matches.0.shiro_contingent', fn ($val) => str_contains($val, 'Kontingen Garuda'))
+                ->where('drawingBoard.matches.0.court', 'Court Utama')
+                ->where('drawingBoard.matches.0.session', 'Sesi Pagi')
+                ->where('drawingBoard.matches.0.scheduled_start_formatted', fn ($value) => filled($value))
+                ->where('drawingBoard.matches.0.scheduled_end_formatted', fn ($value) => filled($value))));
 });
 
 test('admin can download tournament schedule and capacity report as pdf directly', function () {
@@ -608,4 +626,76 @@ test('double elimination drawing renders stacked upper and lower brackets with g
         ->assertSee('Upper Bracket · Babak 1')
         ->assertSee('Lower Bracket · Babak 1')
         ->assertSee('Grand Final');
+});
+
+test('drawing view returns ageCategories and optimized precheck category attributes', function () {
+    Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => 'web']);
+    $admin = User::factory()->create();
+    $admin->assignRole('Super Admin');
+
+    $event = Event::create([
+        'name' => 'KONI Fast Drawing 2026',
+        'slug' => 'koni-fast-drawing-2026',
+        'venue' => 'GOR Kertajaya',
+        'city' => 'Surabaya',
+        'start_date' => '2026-12-20',
+        'end_date' => '2026-12-21',
+        'is_active' => true,
+    ]);
+
+    $ageCategory = $event->ageCategories()->create([
+        'name' => 'Kelompok 6 - 8 Tahun',
+        'min_age' => 6,
+        'max_age' => 8,
+        'order' => 1,
+        'is_active' => true,
+    ]);
+
+    $matchCategory = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'age_category_id' => $ageCategory->id,
+        'name' => 'Embu tandoku Putra Kyu VIII 4 Komposisi',
+        'type' => 'embu',
+        'gender' => 'male',
+        'capacity' => 16,
+        'order' => 1,
+        'is_active' => true,
+    ]);
+
+    $secondCategory = EventMatchCategory::create([
+        'event_id' => $event->id,
+        'name' => 'Randori Putra Uji Navigasi',
+        'type' => 'randori',
+        'gender' => 'male',
+        'capacity' => 16,
+        'order' => 2,
+        'is_active' => true,
+    ]);
+
+    $response = $this->actingAs($admin)
+        ->get(route('admin.pertandingan.drawing', ['event_id' => $event->id]));
+
+    $response->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('Admin/Tournament/Drawing')
+            ->where('activeEvent.id', $event->id)
+            ->missing('drawingBoard')
+            ->loadDeferredProps('drawing-board', fn (Assert $deferred) => $deferred
+                ->has('drawingBoard.ageCategories', 1)
+                ->where('drawingBoard.ageCategories.0.id', $ageCategory->id)
+                ->where('drawingBoard.ageCategories.0.name', 'Kelompok 6 - 8 Tahun')
+                ->has('drawingBoard.categories', 2)
+                ->where('drawingBoard.categories.0.id', $matchCategory->id)
+                ->where('drawingBoard.categories.0.age_category_id', $ageCategory->id)
+                ->where('drawingBoard.categories.0.age_category_name', 'Kelompok 6 - 8 Tahun'))
+        );
+    $this->get(route('admin.pertandingan.drawing', ['event_id' => $event->id, 'category' => $secondCategory->id]), [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $response->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Tournament/Drawing',
+        'X-Inertia-Partial-Data' => 'selectedCategory,drawingBoard',
+    ])->assertOk()
+        ->assertJsonPath('props.selectedCategory', $secondCategory->id)
+        ->assertJsonPath('props.drawingBoard.selectedCategoryData.id', $secondCategory->id)
+        ->assertJsonMissingPath('props.events');
 });

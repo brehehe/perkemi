@@ -15,19 +15,51 @@ use Illuminate\Validation\ValidationException;
 
 class EmbuResultService
 {
+    private bool $useRequestCache = false;
+
+    /** @var array<string, Collection<int, array<string, mixed>>> */
+    private array $matchesCache = [];
+
+    /** @var array<string, Collection<string, Collection<int, array<string, mixed>>>> */
+    private array $preliminaryRankingsCache = [];
+
+    /** @var array<string, Collection<int, array<string, mixed>>> */
+    private array $finalRankingsCache = [];
+
+    public function enableRequestCache(): self
+    {
+        $this->useRequestCache = true;
+
+        return $this;
+    }
+
     /**
      * @return Collection<string, Collection<int, array<string, mixed>>>
      */
     public function preliminaryRankings(EventMatchCategory $category): Collection
     {
-        return $this->matchesFor($category, 'preliminary')
+        if ($this->useRequestCache && isset($this->preliminaryRankingsCache[$category->id])) {
+            return $this->preliminaryRankingsCache[$category->id];
+        }
+
+        $rankings = $this->matchesFor($category, 'preliminary')
             ->groupBy(fn (array $row): string => $row['pool'] ?: 'A')
             ->map(fn (Collection $rows): Collection => $this->sortRows($rows));
+
+        if ($this->useRequestCache) {
+            $this->preliminaryRankingsCache[$category->id] = $rankings;
+        }
+
+        return $rankings;
     }
 
     /** @return Collection<int, array<string, mixed>> */
     public function finalRankings(EventMatchCategory $category): Collection
     {
+        if ($this->useRequestCache && isset($this->finalRankingsCache[$category->id])) {
+            return $this->finalRankingsCache[$category->id];
+        }
+
         $preliminary = $this->matchesFor($category, 'preliminary')
             ->keyBy(fn (array $row): string => $this->participantIdentity($row));
 
@@ -77,7 +109,7 @@ class EmbuResultService
                 ];
             });
 
-        return $rows->sort(function (array $left, array $right): int {
+        $rankings = $rows->sort(function (array $left, array $right): int {
             // Parameter 1: Total Nilai Akumulasi (Penyisihan + Final)
             $cmp1 = $this->compareNullableDesc($left['total_score'], $right['total_score']);
             if ($cmp1 !== 0) {
@@ -138,6 +170,11 @@ class EmbuResultService
 
             return strcmp($left['participant_label'], $right['participant_label']);
         })->values();
+        if ($this->useRequestCache) {
+            $this->finalRankingsCache[$category->id] = $rankings;
+        }
+
+        return $rankings;
     }
 
     public function quotaPerPool(EventMatchCategory $category): int
@@ -332,37 +369,97 @@ class EmbuResultService
         return $ties->values();
     }
 
-    public function advanceFinalists(EventMatchCategory $category): int
+    /** @return Collection<int, string> */
+    public function pendingFinalistPools(EventMatchCategory $category): Collection
     {
-        $ties = $this->boundaryTies($category);
-        if ($ties->isNotEmpty()) {
-            throw ValidationException::withMessages([
-                'category' => 'Ada nilai seri di batas kuota (Parameter 1-4 identik). Tetapkan keputusan manual Wasit Utama/Arbitrase terlebih dahulu.',
-            ]);
-        }
+        return $category->tournamentMatches()->where('phase', 'final')
+            ->where('is_bye', false)
+            ->where('metadata->placeholder', true)
+            ->whereNotNull('metadata->source_pool')
+            ->get(['metadata'])
+            ->map(fn (TournamentMatch $match): string => (string) data_get($match->metadata, 'source_pool'))
+            ->filter()
+            ->unique()
+            ->values();
+    }
 
-        $rankings = $this->preliminaryRankings($category);
-        $updated = 0;
+    /**
+     * @param  Collection<string, Collection<int, array<string, mixed>>>  $preliminaryRankings
+     * @param  Collection<int, array<string, mixed>>  $finalRankings
+     * @return array<string, array{count: int, preliminary_match_ids: list<string>}>
+     */
+    public function savedFinalistsByPool(Collection $preliminaryRankings, Collection $finalRankings): array
+    {
+        return $finalRankings
+            ->filter(fn (array $row): bool => filled(data_get($row, 'metadata.source_pool')))
+            ->groupBy('metadata.source_pool')
+            ->map(function (Collection $finalists, string $pool) use ($preliminaryRankings): array {
+                $rows = $preliminaryRankings->get($pool, collect());
 
-        DB::transaction(function () use ($category, $rankings, &$updated): void {
-            $finalMatches = TournamentMatch::query()
-                ->where('event_match_category_id', $category->id)
-                ->where('phase', 'final')
+                return [
+                    'count' => $finalists->count(),
+                    'preliminary_match_ids' => $finalists->map(function (array $finalist) use ($rows): ?string {
+                        $sourceId = data_get($finalist, 'metadata.source_match_id');
+                        if (filled($sourceId)) {
+                            return (string) $sourceId;
+                        }
+
+                        $identity = $this->participantIdentity($finalist);
+                        if ($identity === '') {
+                            return null;
+                        }
+
+                        $matches = $rows->filter(fn (array $row): bool => $this->participantIdentity($row) === $identity);
+
+                        return $matches->count() === 1 ? $matches->first()['match_id'] : null;
+                    })->filter()->unique()->values()->all(),
+                ];
+            })->all();
+    }
+
+    public function advanceFinalists(EventMatchCategory $category, ?string $pool = null): int
+    {
+        return DB::transaction(function () use ($category, $pool): int {
+            $category = EventMatchCategory::query()->lockForUpdate()->findOrFail($category->id);
+            if ($category->scoring_locked_at) {
+                throw ValidationException::withMessages(['category' => 'Buka kunci nomor sebelum menyimpan finalis.']);
+            }
+
+            $ties = $this->boundaryTies($category);
+            if ($pool !== null) {
+                $ties = $ties->where('pool', $pool);
+            }
+            if ($ties->isNotEmpty()) {
+                throw ValidationException::withMessages([
+                    'category' => 'Ada nilai seri di batas kuota (Parameter 1-4 identik). Tetapkan keputusan manual Wasit Utama/Arbitrase terlebih dahulu.',
+                ]);
+            }
+
+            $finalMatches = $category->tournamentMatches()->where('phase', 'final')
+                ->where('is_bye', false)
+                ->whereNotNull('metadata->source_pool')
+                ->where('metadata->placeholder', true)
+                ->when($pool !== null, fn ($query) => $query->where('metadata->source_pool', $pool))
                 ->lockForUpdate()
                 ->get();
 
-            foreach ($finalMatches as $finalMatch) {
-                $sourcePool = $finalMatch->metadata['source_pool'] ?? null;
-                $sourceRank = (int) ($finalMatch->metadata['source_rank'] ?? 0);
-
-                if (! $sourcePool || $sourceRank < 1) {
-                    continue;
-                }
-
-                $source = $rankings->get($sourcePool)?->get($sourceRank - 1);
-                if (! $source || $source['score'] === null) {
+            $rankings = $this->preliminaryRankings($category);
+            foreach ($finalMatches->map(fn (TournamentMatch $match): string => $match->metadata['source_pool'])->unique() as $sourcePool) {
+                $rows = $rankings->get($sourcePool);
+                if (! $rows || $rows->isEmpty() || $rows->contains(fn (array $row): bool => data_get($row, 'score.status') !== 'verified')) {
                     throw ValidationException::withMessages([
-                        'category' => "Nilai Pool {$sourcePool} belum lengkap untuk menentukan finalis.",
+                        'category' => "Verifikasi seluruh nilai Pool {$sourcePool} sebelum menyimpan finalis.",
+                    ]);
+                }
+            }
+
+            foreach ($finalMatches as $finalMatch) {
+                $sourcePool = $finalMatch->metadata['source_pool'];
+                $sourceRank = (int) ($finalMatch->metadata['source_rank'] ?? 0);
+                $source = $sourceRank > 0 ? $rankings->get($sourcePool)?->get($sourceRank - 1) : null;
+                if (! $source || $finalMatch->isScheduleLocked() || $finalMatch->embuScores()->exists()) {
+                    throw ValidationException::withMessages([
+                        'category' => "Slot final dari Pool {$sourcePool} belum bisa diisi. Periksa kuota dan status penilaian final.",
                     ]);
                 }
 
@@ -370,24 +467,17 @@ class EmbuResultService
                 $metadata['placeholder'] = false;
                 $metadata['source_pool'] = $sourcePool;
                 $metadata['source_rank'] = $sourceRank;
-
-                if ($this->participantIdentity([
-                    'metadata' => $finalMatch->metadata ?? [],
-                    'participant_entry_id' => $finalMatch->participant_entry_id,
-                ]) !== $this->participantIdentity($source)) {
-                    EmbuScore::query()->where('tournament_match_id', $finalMatch->id)->delete();
-                }
+                $metadata['source_match_id'] = $source['match_id'];
 
                 $finalMatch->update([
                     'participant_entry_id' => $source['participant_entry_id'],
                     'participant_label' => $source['participant_label'],
                     'metadata' => $metadata,
                 ]);
-                $updated++;
             }
-        });
 
-        return $updated;
+            return $finalMatches->count();
+        });
     }
 
     /** @return Collection<int, TournamentResult> */
@@ -467,6 +557,7 @@ class EmbuResultService
             $winnerMetadata['manual_rank'] = 1;
             $winnerMatch->update(['metadata' => $winnerMetadata]);
         });
+        $this->clearCache();
     }
 
     /**
@@ -530,6 +621,7 @@ class EmbuResultService
                 $normalized,
             );
         });
+        $this->clearCache();
     }
 
     /**
@@ -573,15 +665,40 @@ class EmbuResultService
         });
     }
 
+    private function clearCache(): void
+    {
+        $this->matchesCache = [];
+        $this->preliminaryRankingsCache = [];
+    }
+
     /** @return Collection<int, array<string, mixed>> */
     private function matchesFor(EventMatchCategory $category, string $phase): Collection
     {
-        return TournamentMatch::query()
+        $cacheKey = "{$category->id}:{$phase}";
+        if ($this->useRequestCache && isset($this->matchesCache[$cacheKey])) {
+            return $this->matchesCache[$cacheKey];
+        }
+
+        $matches = TournamentMatch::query()
+            ->where('event_id', $category->event_id ?? EventMatchCategory::query()->whereKey($category->id)->select('event_id'))
             ->where('event_match_category_id', $category->id)
             ->where('phase', $phase)
-            ->with(['embuScores', 'embuJudgeScores', 'court:id,name'])
+            ->where('is_bye', false)
+            ->with([
+                'embuScores' => fn ($query) => $query->select([
+                    'id', 'tournament_match_id', 'tiebreak_round', 'judge_scores', 'duration_seconds',
+                    'time_penalty', 'violation_penalty', 'total_penalty', 'middle_score', 'final_score',
+                    'is_disqualified', 'disqualification_reason', 'status',
+                ])->limit(1),
+                'embuJudgeScores:id,tournament_match_id,tiebreak_round,judge_number,role,total_score,technique_subtotal,expression_subtotal',
+                'court:id,name',
+            ])
             ->orderBy('match_sequence')
-            ->get()
+            ->orderBy('id')
+            ->get([
+                'id', 'phase', 'pool', 'match_sequence', 'event_court_id', 'scheduled_start_at',
+                'participant_entry_id', 'participant_label', 'metadata',
+            ])
             ->map(function (TournamentMatch $match): array {
                 /** @var EmbuScore|null $score */
                 $score = $match->embuScores->first();
@@ -720,6 +837,12 @@ class EmbuResultService
                     ] : null,
                 ];
             });
+
+        if ($this->useRequestCache) {
+            $this->matchesCache[$cacheKey] = $matches;
+        }
+
+        return $matches;
     }
 
     /** @param Collection<int, array<string, mixed>> $rows @return Collection<int, array<string, mixed>> */

@@ -1,0 +1,10 @@
+# Database map
+
+Basis: working tree at `4c536a1cad137ffa832460b1de6e878d90ff5fb6` on 2026-11-30. Models, migration source, and config were inspected. The deployed engine, schema, applied migrations, and index usage were not checked.
+
+- `Event` has contingents, registrations, match categories, courts, drawings, matches, and results. `Registration` belongs to Event and Contingent, and references payment method and verifying user. `TournamentMatch` links event, category, drawing, court, and next match. `TournamentResult` links event, category, contingent, and athlete. [Models](../../../app/Models)
+- Event, Contingent, Registration, EventMatchCategory, TournamentMatch, and TournamentResult declare UUIDs and SoftDeletes. These are examples from inspected models. For raw projections and joins verify both event predicates and active-record semantics. [Registration](../../../app/Models/Registration.php) · [Tournament match](../../../app/Models/TournamentMatch.php)
+- The working tree contains an untracked migration defining registration indexes on `(event_id, created_at, id)` and `(event_id, status, created_at, id)`, and contingent indexes on `(event_id, name)` and `(user_id, event_id)`. Application state and read/write impact remain unknown. [Migration](../../../database/migrations/2026_11_27_105223_add_performance_indexes_to_registrations_and_contingents.php)
+- Config fallback is SQLite for the database and database-backed cache, queue, and sessions. The test config declares in-memory SQLite, array cache and session, and synchronous queue. These settings do not establish deployment configuration, Redis capacity, or behavior of engine-specific indexes and constraints. [Database](../../../config/database.php) · [Cache](../../../config/cache.php) · [Queue](../../../config/queue.php) · [Session](../../../config/session.php) · [Test configuration](../../../phpunit.xml)
+
+Open questions: deployed engine and version, migration application status, live constraints and indexes, cardinality by event, soft-delete uniqueness/restore behavior, and plans on measured hot paths.

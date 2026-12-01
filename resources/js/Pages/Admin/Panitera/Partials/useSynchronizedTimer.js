@@ -10,10 +10,11 @@ export default function useSynchronizedTimer(timer, serverClock, matchId) {
 
         const tick = () => {
             if (isCancelled) return;
+            window.clearTimeout(timeout);
             const next = calculateElapsedMilliseconds(timer, serverClock);
             setSample({ timer, matchId, elapsed: next });
             const delay = nextTimerTickDelay(timer, next);
-            if (delay !== null) {
+            if (delay !== null && document.visibilityState === 'visible') {
                 const safeDelay = Math.min(delay, 250);
                 timeout = window.setTimeout(tick, safeDelay);
             }

@@ -42,7 +42,7 @@ test('command creates isolated drawing demo data with double and single eliminat
     $dummyAthletes = Athlete::query()
         ->whereHas('contingent', fn ($query) => $query
             ->whereBelongsTo($event)
-            ->where('name', 'ilike', '[DUMMY DRAWING]%'))
+            ->whereLike('name', '[DUMMY DRAWING]%'))
         ->with('matchCategoryEntries.matchCategory')
         ->get();
     $athleteWithTwoEmbuCategories = $dummyAthletes->first(fn (Athlete $athlete): bool => $athlete
@@ -56,7 +56,7 @@ test('command creates isolated drawing demo data with double and single eliminat
         ->get();
     $nonByeMatchCount = $event->tournamentMatches()->where('is_bye', false)->count();
 
-    expect($event->contingents()->where('name', 'ilike', '[DUMMY DRAWING]%')->count())->toBe(6)
+    expect($event->contingents()->whereLike('name', '[DUMMY DRAWING]%')->count())->toBe(6)
         ->and($event->registrations()->where('status', RegistrationStatus::Verified)->where('payment_status', PaymentStatus::Verified)->count())->toBe(6)
         ->and($doubleDrawing->bracket_type)->toBe('double_elimination')
         ->and($doubleDrawing->participant_count)->toBe(4)
@@ -70,16 +70,19 @@ test('command creates isolated drawing demo data with double and single eliminat
         ->and($scheduledMatches)->toHaveCount($nonByeMatchCount);
 
     $scheduledMatches
-        ->groupBy('event_match_category_id')
-        ->each(function (Collection $categoryMatches): void {
-            expect($categoryMatches->pluck('event_court_id')->unique())->toHaveCount(1)
-                ->and($categoryMatches->every(fn ($match): bool => $match->scheduled_start_at
+        ->groupBy(fn ($match): string => $match->event_match_category_id.':'.($match->phase === 'final' ? 'final' : 'early').':'.$match->pool)
+        ->each(function (Collection $panelMatches): void {
+            expect($panelMatches->pluck('event_court_id')->unique())->toHaveCount(1)
+                ->and($panelMatches->every(fn ($match): bool => $match->scheduled_start_at
                     ->diffInMinutes($match->scheduled_end_at) === 10.0))->toBeTrue()
-                ->and($categoryMatches->sliding(2)->every(
+                ->and($panelMatches->sliding(2)->every(
                     fn (Collection $pair): bool => $pair->first()->scheduled_start_at
                         ->diffInMinutes($pair->last()->scheduled_start_at) === 10.0,
                 ))->toBeTrue();
         });
+    $lastEarlyEnd = $scheduledMatches->where('phase', '!=', 'final')->max('scheduled_end_at');
+    $firstFinalStart = $scheduledMatches->where('phase', 'final')->min('scheduled_start_at');
+    expect($firstFinalStart->greaterThanOrEqualTo($lastEarlyEnd->copy()->addMinutes($event->minimum_rest_minutes)))->toBeTrue();
     $this->assertModelExists($existingContingent);
 });
 
@@ -103,8 +106,8 @@ test('delete option removes only data owned by the drawing demo command', functi
         ->expectsOutputToContain('berhasil dihapus')
         ->assertSuccessful();
 
-    expect(Contingent::withTrashed()->where('event_id', $event->id)->where('name', 'ilike', '[DUMMY DRAWING]%')->count())->toBe(0)
-        ->and(Registration::withTrashed()->where('registration_number', 'ilike', 'REG-DRAW-%')->count())->toBe(0)
+    expect(Contingent::withTrashed()->where('event_id', $event->id)->whereLike('name', '[DUMMY DRAWING]%')->count())->toBe(0)
+        ->and(Registration::withTrashed()->whereLike('registration_number', 'REG-DRAW-%')->count())->toBe(0)
         ->and(TournamentDrawing::where('event_id', $event->id)->count())->toBe(0);
     $this->assertModelExists($existingContingent);
 });
@@ -148,7 +151,7 @@ test('command rejects an invalid random seed without changing data', function ()
         ->expectsOutput('Opsi --seed harus berupa bilangan bulat antara 0 dan 2147483647.')
         ->assertFailed();
 
-    expect($event->contingents()->where('name', 'ilike', '[DUMMY DRAWING]%')->count())->toBe(0)
+    expect($event->contingents()->whereLike('name', '[DUMMY DRAWING]%')->count())->toBe(0)
         ->and($event->tournamentDrawings()->count())->toBe(0);
 });
 

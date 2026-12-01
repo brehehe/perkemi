@@ -1,3 +1,4 @@
+import MasterListSearch, { MasterListSummary, useMasterList } from '@/Components/Admin/MasterListControls';
 import SchoolFields, { schoolDefaults, schoolData } from '@/Components/UI/Forms/SchoolFields';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, Link, router, useForm } from '@inertiajs/react';
@@ -15,10 +16,10 @@ export default function AthleteIndex({
     filters = { search: '', gender: 'all', contingent_id: 'all', kyu_dan: 'all' },
     auth = {},
 }) {
-    const [searchTerm, setSearchTerm] = useState(filters.search || '');
-    const [selectedGender, setSelectedGender] = useState(filters.gender || 'all');
-    const [selectedContingent, setSelectedContingent] = useState(filters.contingent_id || 'all');
-    const [selectedKyuDan, setSelectedKyuDan] = useState(filters.kyu_dan || 'all');
+    const list = useMasterList({ url: '/admin/master/athlete', only: ['athletes'], appliedSearch: filters.search });
+    const selectedGender = filters.gender || 'all';
+    const selectedContingent = filters.contingent_id || 'all';
+    const selectedKyuDan = filters.kyu_dan || 'all';
 
     // Modals state
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -53,40 +54,9 @@ export default function AthleteIndex({
         birth_date: '',
     });
 
-    const handleFilter = (newFilters = {}) => {
-        const queryParams = {
-            search: newFilters.search !== undefined ? newFilters.search : searchTerm,
-            gender: newFilters.gender !== undefined ? newFilters.gender : selectedGender,
-            contingent_id: newFilters.contingent_id !== undefined ? newFilters.contingent_id : selectedContingent,
-            kyu_dan: newFilters.kyu_dan !== undefined ? newFilters.kyu_dan : selectedKyuDan,
-        };
-
-        router.get('/admin/master/athlete', queryParams, { preserveState: true, replace: true });
-    };
-
-    const handleSearchSubmit = (e) => {
-        e.preventDefault();
-        handleFilter({ search: searchTerm });
-    };
-
-    const handleGenderTabClick = (genderKey) => {
-        setSelectedGender(genderKey);
-        handleFilter({ gender: genderKey });
-    };
-
-    const handlePageChange = (page) => {
-        router.get(
-            '/admin/master/athlete',
-            {
-                search: searchTerm,
-                gender: selectedGender,
-                contingent_id: selectedContingent,
-                kyu_dan: selectedKyuDan,
-                page,
-            },
-            { preserveState: true, replace: true }
-        );
-    };
+    const handleFilter = (newFilters = {}) => list.visit({ ...filters, search: list.search, ...newFilters });
+    const handlePageChange = (page) => list.visit({ ...filters, page });
+    const handleGenderTabClick = (gender) => handleFilter({ gender });
 
     const openCreateModal = () => {
         reset();
@@ -187,100 +157,7 @@ export default function AthleteIndex({
                 </div>
             </div>
 
-            {/* ════ 4 POLISHED STAT CARDS ════ */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-                {/* 1. Total Kenshi */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8c827a]">
-                            Total Kenshi Terdaftar
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-[#c0392b]/10 text-[#c0392b] flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-user-ninja text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-[#0f0d0b] tracking-tight">
-                            {stats.total_athletes}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7f4ef] text-[#0f0d0b] font-medium text-[10.5px] border border-[#ede9e1]">
-                                <i className="fa-solid fa-database text-[9px] text-[#c0392b]"></i>
-                                Terdata di database
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 2. Kenshi Putra */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-blue-200/80 bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-blue-800">
-                            Kenshi Putra
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-mars text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-blue-700 tracking-tight">
-                            {stats.male_athletes}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-medium text-[10.5px] border border-blue-200/70">
-                                <i className="fa-solid fa-mars text-[9px]"></i>
-                                Atlet putra
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 3. Kenshi Putri */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-rose-200/80 bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-rose-800">
-                            Kenshi Putri
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-venus text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-rose-700 tracking-tight">
-                            {stats.female_athletes}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 font-medium text-[10.5px] border border-rose-200/70">
-                                <i className="fa-solid fa-venus text-[9px]"></i>
-                                Atlet putri
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. Rata-Rata Berat Badan */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] bg-white shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8c827a]">
-                            Rata-Rata Berat
-                        </span>
-                        <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                            <i className="fa-solid fa-weight-scale text-xs"></i>
-                        </div>
-                    </div>
-                    <div className="mt-2.5">
-                        <div className="text-2xl font-bold text-[#0f0d0b] tracking-tight">
-                            {stats.avg_weight} <span className="text-xs font-normal text-[#8c827a]">kg</span>
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#706860]">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-medium text-[10.5px] border border-emerald-200/70">
-                                <i className="fa-solid fa-scale-balanced text-[9px]"></i>
-                                Standar Randori
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            </div>
+            <MasterListSummary metrics={[['Total atlet', stats.total_athletes], ['Putra', stats.male_athletes], ['Putri', stats.female_athletes], ['Rata-rata berat', `${stats.avg_weight} kg`]]} />
 
             {/* ════ FILTER & SEARCH BAR ════ */}
             <div className="p-3.5 mb-6 rounded-2xl bg-white border border-[#ede9e1] shadow-xs flex flex-col gap-3">
@@ -293,6 +170,8 @@ export default function AthleteIndex({
                                 <Button variant="unstyled" size="none"
                                     key={tab.key}
                                     type="button"
+                                    aria-pressed={isSelected}
+                                    disabled={list.pendingQuery !== null}
                                     onClick={() => handleGenderTabClick(tab.key)}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer ${isSelected
                                         ? 'bg-[#0f0d0b] text-white shadow-xs font-semibold'
@@ -314,20 +193,12 @@ export default function AthleteIndex({
                     </div>
 
                     {/* Search Bar */}
-                    <form onSubmit={handleSearchSubmit} className="w-full sm:w-72">
-                        <Input
-                            value={searchTerm}
-                            onChange={(event) => setSearchTerm(event.target.value)}
-                            placeholder="Cari atlet, kontingen, kyu/dan..."
-                            iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />}
-                            clearable
-                            onClear={() => {
-                                setSearchTerm('');
-                                handleFilter({ search: '' });
-                            }}
-                            size="sm"
-                        />
-                    </form>
+                    <MasterListSearch
+                        list={list}
+                        label="Cari atlet"
+                        placeholder="Cari atlet, kontingen, kyu/dan..."
+                        applySearch={(search) => handleFilter({ search })}
+                    />
                 </div>
 
                 {/* Secondary Filter Row (Contingent & Kyu/Dan) */}
@@ -349,10 +220,11 @@ export default function AthleteIndex({
                                         sublabel: c.city,
                                     })),
                                 ]}
+                                disabled={list.pendingQuery !== null}
                                 value={selectedContingent}
                                 onChange={(val) => {
                                     const nextVal = val || 'all';
-                                    setSelectedContingent(nextVal);
+
                                     handleFilter({ contingent_id: nextVal });
                                 }}
                             />
@@ -372,25 +244,25 @@ export default function AthleteIndex({
                                     { value: 'all', label: 'Semua Tingkatan' },
                                     ...kyuDanList.map((kd) => ({ value: kd, label: kd })),
                                 ]}
+                                disabled={list.pendingQuery !== null}
                                 value={selectedKyuDan}
                                 onChange={(val) => {
                                     const nextVal = val || 'all';
-                                    setSelectedKyuDan(nextVal);
+
                                     handleFilter({ kyu_dan: nextVal });
                                 }}
                             />
                         </div>
                     </div>
 
-                    {(selectedContingent !== 'all' || selectedKyuDan !== 'all' || selectedGender !== 'all' || searchTerm) && (
+                    {(selectedContingent !== 'all' || selectedKyuDan !== 'all' || selectedGender !== 'all' || list.search) && (
                         <Button variant="unstyled" size="none"
                             type="button"
                             onClick={() => {
-                                setSelectedGender('all');
-                                setSelectedContingent('all');
-                                setSelectedKyuDan('all');
-                                setSearchTerm('');
-                                router.get('/admin/master/athlete', {}, { preserveState: true, replace: true });
+
+                                list.setSearch('');
+
+                                list.visit({});
                             }}
                             className="text-[11px] text-[#c0392b] hover:underline flex items-center gap-1 cursor-pointer ml-auto"
                         >
@@ -416,7 +288,7 @@ export default function AthleteIndex({
                 </div>
             ) : (
                 <div className="mb-6 rounded-2xl border border-[#ede9e1] bg-white shadow-xs overflow-hidden">
-                    <TableContainer ariaLabel="Tabel data">
+                    <TableContainer aria-busy={list.pendingQuery !== null} inert={list.pendingQuery !== null} ariaLabel="Tabel data">
                         <table className="responsive-data-table whitespace-nowrap w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="bg-[#faf8f5] border-b border-[#ede9e1] text-[#8c827a] uppercase text-[10px] font-semibold tracking-wider whitespace-nowrap">
@@ -551,6 +423,7 @@ export default function AthleteIndex({
                         <Pagination
                             pagination={athletes}
                             label="atlet"
+                            disabled={list.pendingQuery !== null}
                             onPageChange={handlePageChange}
                         />
                     )}

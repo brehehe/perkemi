@@ -16,6 +16,8 @@ use Illuminate\Validation\ValidationException;
 
 class TournamentScheduleUpdater
 {
+    public function __construct(private TournamentScheduleGenerator $generator) {}
+
     /**
      * @param  array{event_court_id: string, rundown_id: string, start_time: string, swap_with_match_id?: string|null}  $schedule
      */
@@ -27,9 +29,9 @@ class TournamentScheduleUpdater
             ]);
         }
 
-        if ($match->status === 'completed') {
+        if ($match->isScheduleLocked()) {
             throw ValidationException::withMessages([
-                'schedule' => 'Partai yang sudah selesai dipertandingkan tidak dapat diubah jadwalnya demi integritas rekam hasil.',
+                'schedule' => 'Partai yang sedang berlangsung atau sudah selesai tidak dapat diubah jadwalnya.',
             ]);
         }
 
@@ -47,13 +49,15 @@ class TournamentScheduleUpdater
         }
 
         $duration = max(1, (int) $event->match_duration_minutes);
-        $start = CarbonImmutable::instance($session->date)
-            ->setTimeFromTimeString($schedule['start_time']);
-        $end = $start->addMinutes($duration);
         $sessionStart = CarbonImmutable::instance($session->date);
         $sessionEnd = $session->end_time
             ? CarbonImmutable::instance($session->end_time)
             : $sessionStart->addHours(4);
+        $start = $sessionStart->setTimeFromTimeString($schedule['start_time']);
+        if ($start->lessThan($sessionStart) && ! $sessionEnd->isSameDay($sessionStart)) {
+            $start = $start->addDay();
+        }
+        $end = $start->addMinutes($duration);
 
         if ($start->lessThan($sessionStart) || $end->greaterThan($sessionEnd)) {
             throw ValidationException::withMessages([
@@ -82,6 +86,12 @@ class TournamentScheduleUpdater
                 ]);
             }
 
+            if ($currentMatch->isScheduleLocked()) {
+                throw ValidationException::withMessages([
+                    'schedule' => 'Partai yang sedang berlangsung atau sudah selesai tidak dapat diubah jadwalnya.',
+                ]);
+            }
+
             $swapTarget = $this->resolveSwapTarget(
                 $eventMatches,
                 $currentMatch,
@@ -103,6 +113,7 @@ class TournamentScheduleUpdater
             );
 
             $this->ensureMovedSchedulesFitSessions($event, $movedSchedules);
+            $this->ensureOutsideBreaks($movedSchedules, $this->generator->protectedBreakIntervals($event));
             $this->ensureScheduleIntegrity($proposedSchedules, (int) $event->minimum_rest_minutes);
             $this->persistSchedule($eventMatches, $movedSchedules);
         }, attempts: 3);
@@ -151,11 +162,11 @@ class TournamentScheduleUpdater
                 ]);
             }
 
-            $matchesToMove = $categoryMatches->where('status', '!=', 'completed')->values();
+            $matchesToMove = $categoryMatches->reject(fn (TournamentMatch $match): bool => $match->isScheduleLocked())->values();
 
             if ($matchesToMove->isEmpty()) {
                 throw ValidationException::withMessages([
-                    'category' => 'Seluruh partai pada nomor pertandingan ini sudah selesai dipertandingkan.',
+                    'category' => 'Seluruh partai pada nomor ini sedang berlangsung atau sudah selesai.',
                 ]);
             }
 
@@ -175,7 +186,10 @@ class TournamentScheduleUpdater
             $duration = max(1, (int) $event->match_duration_minutes);
             $minimumRest = max(0, (int) $event->minimum_rest_minutes);
 
-            $allCourtSlots = $this->buildCourtSlots($sessions, $targetCourt->id, $duration);
+            $breaks = $this->generator->protectedBreakIntervals($event);
+            $allCourtSlots = $this->buildCourtSlots($sessions, $targetCourt->id, $duration)
+                ->reject(fn (array $slot): bool => $this->overlapsBreak($slot, $breaks))
+                ->values();
 
             if ($allCourtSlots->isEmpty()) {
                 throw ValidationException::withMessages([
@@ -265,9 +279,9 @@ class TournamentScheduleUpdater
             ]);
         }
 
-        if ($swapTarget->status === 'completed') {
+        if ($swapTarget->isScheduleLocked()) {
             throw ValidationException::withMessages([
-                'schedule' => 'Partai tujuan pertukaran sudah selesai dipertandingkan dan tidak dapat ditukar.',
+                'schedule' => 'Partai tujuan sedang berlangsung atau sudah selesai dan tidak dapat ditukar.',
             ]);
         }
 
@@ -384,6 +398,21 @@ class TournamentScheduleUpdater
                 'schedule' => 'Partai yang dipindahkan harus muat di dalam sesi tujuan.',
             ]);
         }
+    }
+
+    private function ensureOutsideBreaks(Collection $schedules, Collection $breaks): void
+    {
+        if ($schedules->contains(fn (array $schedule): bool => $this->overlapsBreak($schedule, $breaks))) {
+            throw ValidationException::withMessages([
+                'schedule' => 'Partai tidak dapat dipindahkan ke waktu istirahat resmi event.',
+            ]);
+        }
+    }
+
+    private function overlapsBreak(array $slot, Collection $breaks): bool
+    {
+        return $breaks->contains(fn (array $break): bool => $slot['start']->lessThan($break['end'])
+            && $slot['end']->greaterThan($break['start']));
     }
 
     /**
@@ -632,9 +661,11 @@ class TournamentScheduleUpdater
             $foundIndex = $allCourtSlots->search(fn (array $slot): bool => $slot['rundown_id'] === $targetRundownId
                 && $slot['start']->format('H:i') === $targetStartTime);
 
-            if ($foundIndex !== false) {
-                $startingIndex = (int) $foundIndex;
+            if ($foundIndex === false) {
+                return null;
             }
+
+            $startingIndex = (int) $foundIndex;
         } elseif ($placementMode === 'append') {
             $latestEnd = $otherMatchesOnTargetCourt
                 ->map(fn (TournamentMatch $m): CarbonImmutable => CarbonImmutable::instance($m->scheduled_end_at))
@@ -644,9 +675,11 @@ class TournamentScheduleUpdater
             if ($latestEnd instanceof CarbonImmutable) {
                 $foundIndex = $allCourtSlots->search(fn (array $slot): bool => $slot['start']->greaterThanOrEqualTo($latestEnd));
 
-                if ($foundIndex !== false) {
-                    $startingIndex = (int) $foundIndex;
+                if ($foundIndex === false) {
+                    return null;
                 }
+
+                $startingIndex = (int) $foundIndex;
             }
         }
 

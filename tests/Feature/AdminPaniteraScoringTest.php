@@ -3,6 +3,8 @@
 use App\Events\EmbuPenaltiesUpdated;
 use App\Events\PaniteraMatchStateUpdated;
 use App\Events\RandoriScoreStateUpdated;
+use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\ResolveEventTenant;
 use App\Models\Athlete;
 use App\Models\AthleteMatchCategoryEntry;
 use App\Models\Clerk;
@@ -25,6 +27,7 @@ use App\Models\User;
 use App\Services\Panitera\EmbuResultService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event as EventFacade;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -130,6 +133,18 @@ test('an assigned Panitera can open the dashboard from the all event option', fu
             ->where('activeEvent.id', $event->id));
 });
 
+test('a Panitera without an assignment cannot fall back to an inactive event', function () {
+    createPaniteraEvent('Event Panitera Arsip')->update(['is_active' => false]);
+    Role::firstOrCreate(['name' => 'Panitera', 'guard_name' => 'web']);
+    $user = User::factory()->create();
+    $user->assignRole('Panitera');
+
+    $this->withoutMiddleware(ResolveEventTenant::class);
+    foreach (['index', 'scoring.index', 'embu-result.index', 'randori-result.index'] as $route) {
+        $this->actingAs($user)->get(route('admin.panitera.'.$route))->assertNotFound();
+    }
+});
+
 test('a Super Admin Panitera view resolves the all event option without tenant context', function () {
     Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => 'web']);
     $admin = User::factory()->create();
@@ -232,9 +247,122 @@ test('an assigned Panitera sees and opens only matches from the assigned court',
         ->where('matches.data.0.id', $firstCourtMatch->id)
     );
 
+    $this->get(route('admin.panitera.scoring.index', ['event_id' => $event->id, 'category_id' => $category->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('canViewCategoryResults', false)
+            ->where('embuData', null)
+            ->where('championship', null)
+            ->where('matches.total', 1));
+    $this->post(route('admin.panitera.categories.lock', $category), ['event_id' => $event->id])->assertForbidden();
+    $this->get(route('admin.panitera.embu-result.index', ['event_id' => $event->id, 'category' => $category->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('Admin/Panitera/EmbuResult')
+            ->where('canViewCategoryResults', false)
+            ->has('courts', 1)
+            ->where('courts.0.id', $firstCourt->id)
+            ->has('preliminaryRankings', 0)
+            ->has('finalRankings', 0)
+            ->has('champions', 0));
+
+    $category->forceFill(['scoring_locked_at' => now()])->save();
+    $this->get(route('admin.panitera.matches.show', [$firstCourtMatch, 'event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('match.category_is_locked', true)
+            ->where('categorySummary.can_manage_category', false)
+            ->where('categorySummary.remaining_matches', 0)
+            ->has('embuTies', 0));
+
     $this->actingAs($user)
         ->get("/admin/panitera/scoring/matches/{$secondCourtMatch->id}?event_id={$event->id}")
         ->assertNotFound();
+});
+
+test('the Embu recap keeps the latest result of each match in a scoped partial response', function () {
+    $event = createPaniteraEvent('Rekap Embu Terfokus');
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, 'Nomor Rekap Embu', 'embu', 'embu_direct_final');
+    $matches = collect([1, 2])->map(fn (int $sequence) => TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'tournament_drawing_id' => $drawing->id,
+        'phase' => 'preliminary',
+        'pool' => 'A',
+        'match_sequence' => $sequence,
+        'participant_label' => "Tim {$sequence}",
+        'is_bye' => false,
+    ]));
+    foreach ($matches as $match) {
+        foreach ([0 => 50, 1 => 80 + $match->match_sequence] as $round => $score) {
+            EmbuScore::factory()->create([
+                'event_id' => $event->id,
+                'tournament_match_id' => $match->id,
+                'tiebreak_round' => $round,
+                'judge_scores' => [$score],
+                'final_score' => $score,
+                'status' => 'verified',
+            ]);
+        }
+    }
+    $url = route('admin.panitera.embu-result.index', ['event_id' => $event->id]);
+    $initial = $this->actingAs($user)->get($url)->assertOk();
+    $headers = ['X-Inertia' => 'true', 'X-Inertia-Version' => $initial->inertiaPage()['version']];
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $full = $this->get($url, $headers)->assertOk();
+        $fullQueries = DB::getQueryLog();
+        DB::flushQueryLog();
+
+        $partial = $this->get($url, $headers + [
+            'X-Inertia-Partial-Component' => 'Admin/Panitera/EmbuResult',
+            'X-Inertia-Partial-Data' => 'selectedCategory,focusMatchId,canViewCategoryResults,isCategoryLocked,preliminaryRankings,finalRankings,boundaryTies,activeTies,quotaPerPool,hasTopFourTie,champions,generationReady,generationMessage,generationCandidates',
+        ])->assertOk();
+        $partialQueries = DB::getQueryLog();
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $partial->assertJsonPath('props.selectedCategory', $category->id)
+        ->assertJsonPath('props.canViewCategoryResults', true)
+        ->assertJsonPath('props.generationReady', false)
+        ->assertJsonCount(2, 'props.preliminaryRankings.A')
+        ->assertJsonPath('props.preliminaryRankings.A.0.score.final_score', 82)
+        ->assertJsonPath('props.preliminaryRankings.A.1.score.final_score', 81)
+        ->assertJsonPath('props.preliminaryRankings.A.1.score.tiebreak_round', 1)
+        ->assertJsonMissingPaths(['props.categories', 'props.courts']);
+    expect(count($partialQueries))->toBeLessThan(count($fullQueries))
+        ->and(strlen($partial->getContent()))->toBeLessThan(strlen($full->getContent()))
+        ->and(collect($fullQueries)->pluck('query')->implode(' '))->not->toContain('randori_scores');
+});
+
+test('the Randori bracket loads on demand without synchronizing stored BYEs on GET', function () {
+    $event = createPaniteraEvent('Event Bagan Sesuai Permintaan');
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, 'Randori Bagan', 'randori', 'single_elimination');
+    $bye = TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'tournament_drawing_id' => $drawing->id,
+        'is_bye' => true,
+        'status' => 'pending',
+    ]);
+    $parameters = ['event_id' => $event->id, 'category_id' => $category->id];
+
+    $this->actingAs($user)
+        ->get(route('admin.panitera.scoring.index', $parameters))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('filters.randori_view', 'table')
+            ->where('canViewCategoryResults', true)
+            ->has('randoriMatches', 0));
+
+    $this->get(route('admin.panitera.scoring.index', $parameters + ['randori_view' => 'bracket']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('filters.randori_view', 'bracket')
+            ->where('randoriMatches.0.id', $bye->id)
+            ->where('randoriMatches.0.is_bye', true));
+    expect($bye->fresh()->status)->toBe('pending');
 });
 
 test('the Panitera dashboard paginates the combined schedule and filters completion status', function () {
@@ -295,7 +423,211 @@ test('the Panitera dashboard paginates the combined schedule and filters complet
             ->has('matches.data', 8)
             ->where('matches.data', fn ($matches): bool => collect($matches)->every(fn (array $match): bool => $match['category_type'] === 'randori'))
         );
+
+    $pageUrl = route('admin.panitera.scoring.index', ['event_id' => $event->id, 'page' => 2]);
+    $inertiaHeaders = ['X-Inertia' => 'true', 'X-Inertia-Version' => $response->inertiaPage()['version']];
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $fullPage = $this->get($pageUrl, $inertiaHeaders)->assertOk();
+        $fullQueryCount = count(DB::getQueryLog());
+        DB::flushQueryLog();
+
+        $partialPage = $this->get($pageUrl, $inertiaHeaders + [
+            'X-Inertia-Partial-Component' => 'Admin/Panitera/Dashboard',
+            'X-Inertia-Partial-Data' => 'filters,matches,randoriMatches,championship,embuData',
+        ]);
+        $partialQueryCount = count(DB::getQueryLog());
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $partialPage->assertOk()
+        ->assertJsonPath('props.matches.current_page', 2)
+        ->assertJsonCount(1, 'props.matches.data')
+        ->assertJsonMissingPath('props.categories')
+        ->assertJsonMissingPath('props.stats')
+        ->assertJsonMissingPath('props.events');
+    expect($partialQueryCount)->toBeLessThan($fullQueryCount)
+        ->and(strlen($partialPage->getContent()))->toBeLessThan(strlen($fullPage->getContent()));
 });
+
+test('the Panitera board and match detail identify the same independent pool and final panels', function (bool $isFestival, string $type) {
+    $event = createPaniteraEvent('Event Panel Panitera');
+    if ($isFestival) {
+        $event->update(['competition_mode' => Event::CompetitionModeFestival]);
+    }
+    $user = createPaniteraUser($event);
+    $format = $isFestival ? 'festival_pools' : 'embu_3_pools';
+    [$category, $drawing] = createPaniteraCategory($event, 'Nomor Panel', $type, $format);
+    $poolA = $isFestival ? 'Pool A' : 'A';
+    $poolB = $isFestival ? 'Pool B' : 'B';
+    $phase = match (true) {
+        $type === 'randori' => 'semifinal',
+        $isFestival => 'pool_stage',
+        default => 'preliminary',
+    };
+    $createMatch = fn (string $phase, string $pool, int $sequence) => TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'tournament_drawing_id' => $drawing->id,
+        'event_match_category_id' => $category->id,
+        'phase' => $phase,
+        'pool' => $pool,
+        'match_sequence' => $sequence,
+    ]);
+    $first = $createMatch($phase, $poolA, 1);
+    $second = $createMatch($phase, $poolB, 2);
+    $hasFinal = ! $isFestival || $type === 'randori';
+    $final = $hasFinal ? $createMatch('final', $isFestival ? $poolA : 'F', 3) : null;
+    $params = ['event_id' => $event->id, 'category_id' => $category->id];
+    $scoringRoute = 'admin.panitera.scoring.index';
+
+    $this->actingAs($user)->get(route($scoringRoute, ['event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('categories.0.panels', $hasFinal ? 3 : 2)
+            ->where('categories.0.panels', fn ($panels): bool => collect($panels)->pluck('label')->sort()->values()->all()
+                === collect($hasFinal ? ['Pool A', 'Pool B', $isFestival ? 'Final · Pool A' : 'Pool Final'] : ['Pool A', 'Pool B'])->sort()->values()->all()));
+
+    $this->actingAs($user)
+        ->get(route($scoringRoute, $params))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('filters.panel', 'pool:'.$poolA)
+            ->has('scoringPanels', $hasFinal ? 3 : 2)
+            ->where('scoringPanels.0.label', 'Pool A')
+            ->where('scoringPanels.1.label', 'Pool B')
+            ->where('matches.total', 1)
+            ->where('matches.data.0.id', $first->id));
+
+    $this->get(route($scoringRoute, $params + ['panel' => 'pool:'.$poolB, 'view_mode' => 'timeline']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('filters.panel', 'pool:'.$poolB)
+            ->where('matches.total', 1)
+            ->where('matches.data.0.id', $second->id));
+
+    if ($final) {
+        $this->get(route($scoringRoute, $params + ['panel' => 'final:'.$final->pool]))
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('scoringPanels.2.label', $isFestival ? 'Final · Pool A' : 'Pool Final')
+                ->where('matches.total', 1)
+                ->where('matches.data.0.id', $final->id));
+    }
+
+    $detail = $final ?? $second;
+    $this->get(route('admin.panitera.matches.show', ['tournamentMatch' => $detail, 'event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('match.scoring_panel', $final ? 'final:'.$final->pool : 'pool:'.$poolB)
+            ->where('nextMatch', null));
+})->with([
+    'standard Embu' => [false, 'embu'],
+    'Festival Embu' => [true, 'embu'],
+    'Festival Randori' => [true, 'randori'],
+]);
+
+test('Panitera cards keep match progress per pool and show the category lock separately', function () {
+    $event = createPaniteraEvent('Event Progres Panel Panitera');
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, 'Nomor Progres', 'embu', 'embu_2_pools');
+    $finishMetadata = ['panitera' => ['finished_at' => now()->toIso8601String()]];
+    $matchStates = [
+        ['pool' => 'A', 'status' => 'pending'],
+        ['pool' => 'A', 'status' => 'ready'],
+        ['pool' => 'A', 'status' => 'in_progress'],
+        ['pool' => 'A', 'status' => 'in_progress', 'metadata' => $finishMetadata],
+        ['pool' => 'A', 'status' => 'completed', 'metadata' => $finishMetadata],
+        ['pool' => 'A', 'status' => 'completed', 'is_bye' => true],
+        ['pool' => 'B', 'status' => 'completed'],
+    ];
+    foreach ($matchStates as $index => $state) {
+        TournamentMatch::factory()->create($state + [
+            'event_id' => $event->id,
+            'event_match_category_id' => $category->id,
+            'tournament_drawing_id' => $drawing->id,
+            'phase' => 'preliminary',
+            'match_sequence' => $index + 1,
+        ]);
+    }
+
+    $url = route('admin.panitera.scoring.index', ['event_id' => $event->id]);
+    $this->actingAs($user)->get($url)
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('categories.0.is_locked', false)
+            ->where('categories.0.panels.0.label', 'Pool A')
+            ->where('categories.0.panels.0.total', 5)
+            ->where('categories.0.panels.0.not_started', 2)
+            ->where('categories.0.panels.0.in_progress', 1)
+            ->where('categories.0.panels.0.awaiting_verification', 1)
+            ->where('categories.0.panels.0.completed', 1)
+            ->where('categories.0.panels.1.label', 'Pool B')
+            ->where('categories.0.panels.1.total', 1)
+            ->where('categories.0.panels.1.completed', 1));
+
+    $category->update(['scoring_locked_at' => now()]);
+
+    $this->get($url)
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('categories.0.is_locked', true)
+            ->where('categories.0.panels.0.completed', 1));
+});
+
+test('Festival Embu verifies the configured panel using the aspects of the generated composition', function (int $panelSize) {
+    $event = createPaniteraEvent('Festival Verifikasi Partai');
+    $event->update([
+        'competition_mode' => Event::CompetitionModeFestival,
+        'festival_config' => ['embu_scoring' => ['default_panel_size' => $panelSize]],
+    ]);
+    $user = createPaniteraUser($event);
+    $court = $event->courts()->create(['name' => 'Court Festival', 'order' => 1, 'is_active' => true]);
+    [$category, $drawing] = createPaniteraCategory($event, 'Embu Tandoku Festival', 'embu', 'festival_pools');
+    $match = TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'tournament_drawing_id' => $drawing->id,
+        'event_match_category_id' => $category->id,
+        'event_court_id' => $court->id,
+        'phase' => 'pool_stage',
+        'pool' => 'Pool A',
+        'metadata' => [
+            'embu_composition_count' => 4,
+            'panitera' => ['finished_at' => now()->toIso8601String(), 'duration_seconds' => 75],
+        ],
+    ]);
+    foreach ([1 => [8, 70], 2 => [7, 60], 4 => [8, 80]] as $number => [$aspects, $score]) {
+        $judge = User::factory()->create();
+        $referee = Referee::create(['name' => "Wasit {$number}", 'is_active' => true]);
+        EmbuJudgeScore::factory()->create([
+            'event_id' => $event->id,
+            'tournament_match_id' => $match->id,
+            'event_court_id' => $court->id,
+            'referee_id' => $referee->id,
+            'user_id' => $judge->id,
+            'judge_number' => $number,
+            'role' => $number === 1 ? 'chief_judge' : 'judge',
+            'tiebreak_round' => 0,
+            'completed_items' => $aspects,
+            'total_score' => $score,
+            'status' => 'draft',
+        ]);
+    }
+
+    $expectedScores = $panelSize === 3 ? [70.0] : [70.0, 80.0];
+    $this->actingAs($user)
+        ->get(route('admin.panitera.matches.show', ['event_id' => $event->id, 'tournamentMatch' => $match]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('judgeProgress', $panelSize)
+            ->where('match.embu_verification.required_judges', $panelSize)
+            ->where('match.embu_verification.required_aspects', 8)
+            ->where('match.embu_verification.completed_judges', count($expectedScores))
+            ->where('match.embu_verification.can_save', true));
+
+    $this->post("/admin/panitera/scoring/matches/{$match->id}/embu-result", ['event_id' => $event->id])
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    $verifiedScore = $match->embuScores()->firstOrFail();
+    expect($verifiedScore->status)->toBe('verified')
+        ->and(array_map('floatval', $verifiedScore->judge_scores))->toBe($expectedScores);
+})->with(['three judges' => 3, 'five judges' => 5]);
 
 test('an assigned clerk opens one scoped match detail', function () {
     $event = createPaniteraEvent('Event Detail Panitera');
@@ -329,7 +661,7 @@ test('an assigned clerk opens one scoped match detail', function () {
             ->where('activeEvent.id', $event->id)
             ->where('match.id', $match->id)
             ->where('match.category_type', 'embu')
-            ->has('match.participant')
+            ->has('participant')
         );
 
     $this->actingAs($user)
@@ -390,6 +722,59 @@ test('randori match detail provides the saved breakdown for inline editing', fun
         );
 });
 
+test('a scoring detail refresh keeps the participant roster and next match out of the live payload', function (string $type) {
+    $event = createPaniteraEvent("Event Detail Live {$type}");
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, "Detail {$type}", $type, 'single_elimination');
+    $court = EventCourt::create(['event_id' => $event->id, 'name' => 'Court Detail', 'order' => 1, 'is_active' => true]);
+    $match = TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'tournament_drawing_id' => $drawing->id,
+        'event_court_id' => $court->id,
+        'metadata' => ['members' => ['Kenshi Detail'], 'embu_composition_count' => 4],
+    ]);
+    $url = route('admin.panitera.matches.show', [$match, 'event_id' => $event->id]);
+    $detail = $this->actingAs($user)->get($url)->assertOk();
+    $headers = ['X-Inertia' => 'true', 'X-Inertia-Version' => $detail->inertiaPage()['version']];
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $full = $this->get($url, $headers)->assertOk();
+        $fullQueries = DB::getQueryLog();
+        DB::flushQueryLog();
+
+        $live = $this->get($url, $headers + [
+            'X-Inertia-Partial-Component' => 'Admin/Panitera/MatchDetail',
+            'X-Inertia-Partial-Data' => $type === 'embu'
+                ? 'match,judgeProgress,embuTies,categorySummary,serverNowMs'
+                : 'match,categorySummary,serverNowMs',
+        ])->assertOk();
+        $liveQueries = DB::getQueryLog();
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $full->assertJsonMissingPaths(['props.staff', 'props.match.var_review']);
+    $live->assertJsonPath('props.match.id', $match->id)
+        ->assertJsonMissingPaths(['props.participant', 'props.nextMatch', 'props.events', 'props.match.var_review']);
+    $liveSql = collect($liveQueries)->pluck('query')->implode(' ');
+    expect(count($liveQueries))->toBeLessThan(count($fullQueries))
+        ->and(strlen($live->getContent()))->toBeLessThan(strlen($full->getContent()))
+        ->and($liveSql)->not->toContain('athlete_match_category_entries', 'embu_team_techniques', 'var_reviews');
+    if ($type === 'embu') {
+        $full->assertJsonPath('props.participant.athletes.0.name', 'Kenshi Detail');
+        $live->assertJsonPath('props.match.embu_verification.required_aspects', 8)
+            ->assertJsonCount(5, 'props.judgeProgress');
+        expect($liveSql)->not->toContain('randori_scores');
+    } else {
+        $live->assertJsonMissingPath('props.judgeProgress');
+        expect($liveSql)->not->toContain('embu_judge_scores', 'embu_scores', 'referee_attendances');
+    }
+})->with(['embu', 'randori']);
+
 test('the next match follows the later court schedule instead of an older unfinished match', function () {
     $event = createPaniteraEvent('Event Urutan Jadwal Panitera');
     $user = createPaniteraUser($event);
@@ -440,6 +825,17 @@ test('the next match follows the later court schedule instead of an older unfini
         'scheduled_start_at' => '2026-11-08 09:50:00',
         'status' => 'pending',
         'metadata' => ['placeholder' => false],
+    ]);
+
+    TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $randoriCategory->id,
+        'tournament_drawing_id' => $randoriDrawing->id,
+        'event_court_id' => $court->id,
+        'match_sequence' => 3,
+        'scheduled_start_at' => '2026-11-08 09:45:00',
+        'status' => 'pending',
+        'metadata' => ['placeholder' => true],
     ]);
 
     $this->actingAs($user)
@@ -618,6 +1014,7 @@ test('pausing a match broadcasts the authoritative timer state for its court mon
             && $broadcast->timer['duration_seconds'] === 90
             && $broadcast->timer['duration_ms'] === 90000
             && $broadcast->timer['version'] === 8
+            && collect($broadcast->broadcastOn())->contains('name', "court-timer.{$event->id}.{$court->id}")
             && $broadcast->serverNowMs === now()->getTimestampMs(),
     );
 
@@ -670,6 +1067,24 @@ test('timer direction follows the category and its run is shared with the monito
         ->assertInertia(fn (Assert $page) => $page->where('match.timer.direction', $direction)->where('match.timer.run_id', 1));
     $this->getJson("/admin/panitera/scoring/monitors/{$court->id}/state?event_id={$event->id}")
         ->assertOk()->assertJsonPath('active_match.timer', $response->json('timer'));
+
+    $this->travel(3750)->milliseconds();
+    $pause = $this->putJson("/admin/panitera/scoring/matches/{$match->id}/workflow", [
+        'event_id' => $event->id, 'action' => 'pause', 'timer_version' => 1,
+    ])->assertOk()->assertJsonPath('timer.elapsed_ms', 3750)->assertJsonPath('timer.version', 2);
+    $this->getJson("/event/{$event->slug}/court/{$court->id}/monitor/timer")->assertOk()->assertJsonPath('timer', $pause->json('timer'));
+
+    if ($type === 'embu') {
+        $this->putJson("/admin/panitera/scoring/matches/{$match->id}/workflow", [
+            'event_id' => $event->id, 'action' => 'finish', 'timer_version' => 2,
+        ])->assertOk()->assertJsonPath('timer.is_finished', true)->assertJsonPath('timer.elapsed_ms', 3750);
+    } else {
+        $match->update(['status' => 'completed', 'timer_status' => 'stopped', 'timer_version' => 3]);
+    }
+
+    $this->getJson("/event/{$event->slug}/court/{$court->id}/monitor/timer")->assertOk()
+        ->assertJsonPath('match_id', $match->id)->assertJsonPath('timer.status', 'stopped')
+        ->assertJsonPath('timer.elapsed_ms', 3750)->assertJsonPath('timer.version', 3);
 })->with([['embu', 'up'], ['randori', 'down']]);
 
 test('an expired Randori timer starts a fresh two minute run and rejects a competing stale restart', function () {
@@ -1747,6 +2162,12 @@ test('the court monitor shows the registered Embu athletes and techniques', func
         ->assertJsonPath('active_match.participant.athletes.1.name', 'Kenshi Monitor Dua')
         ->assertJsonPath('active_match.participant.athletes.1.photo_url', null)
         ->assertJsonPath('active_match.participant.techniques.0.name', 'Ryuoken Dai Ichi');
+
+    $match->update(['participant_entry_id' => null, 'metadata' => ['members' => ['Kenshi dari arsip']]]);
+    $this->get(route('admin.panitera.matches.show', [$match, 'event_id' => $event->id]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('participant.athletes', 1)
+            ->where('participant.athletes.0.name', 'Kenshi dari arsip'));
 });
 
 test('the Panitera dashboard reports match progress for each court', function () {
@@ -1949,6 +2370,10 @@ test('randori rejects a drawn score and accepts a result signed by all six parti
     EventFacade::assertDispatched(PaniteraMatchStateUpdated::class, fn ($broadcast): bool => $broadcast->matchId === $match->id
         && $broadcast->courtId === $court->id && $broadcast->matchStatus === 'completed'
         && $broadcast->timer['status'] === 'stopped' && $broadcast->timer['elapsed_ms'] === 120000);
+
+    $this->getJson("/event/{$event->slug}/court/{$court->id}/monitor/timer")->assertOk()
+        ->assertJsonPath('match_id', $match->id)->assertJsonPath('timer.elapsed_ms', 120000)
+        ->assertJsonPath('timer.status', 'stopped');
 
     expect($savedScore->signatures)->toMatchArray($signatures)
         ->and($savedScore->signature_names)->toMatchArray($signatureNames);
@@ -2363,6 +2788,71 @@ test('a clerk cannot lock a Randori result from another event', function () {
         ->assertNotFound();
 });
 
+test('standard Embu saves only verified finalists from the selected pool before allowing a lock', function () {
+    $event = createPaniteraEvent('Event Simpan Finalis Per Pool');
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, 'Embu Dua Pool', 'embu', 'embu_2_pools');
+    $preliminaries = [];
+    $finals = [];
+    $scoreData = ['judge_scores' => [70], 'middle_score' => 70, 'final_score' => 70, 'time_penalty' => 0];
+    foreach (['A', 'B'] as $index => $pool) {
+        $preliminaries[$pool] = TournamentMatch::factory()->create([
+            'event_id' => $event->id, 'tournament_drawing_id' => $drawing->id, 'event_match_category_id' => $category->id,
+            'phase' => 'preliminary', 'pool' => $pool, 'match_sequence' => $index + 1,
+            'participant_label' => "Peserta {$pool}", 'metadata' => ['key' => 'peserta-'.$pool],
+        ]);
+        $finals[$pool] = TournamentMatch::factory()->create([
+            'event_id' => $event->id, 'tournament_drawing_id' => $drawing->id, 'event_match_category_id' => $category->id,
+            'phase' => 'final', 'pool' => 'F', 'match_sequence' => $index + 3,
+            'metadata' => ['placeholder' => true, 'source_pool' => $pool, 'source_rank' => 1],
+        ]);
+        $preliminaries[$pool]->embuScores()->create($scoreData + ['event_id' => $event->id, 'status' => 'draft']);
+    }
+
+    $advance = "/admin/panitera/scoring/embu-result/{$category->id}/advance-finalists";
+    $lock = "/admin/panitera/scoring/categories/{$category->id}/lock";
+    $scope = ['event_id' => $event->id];
+    $boardUrl = route('admin.panitera.scoring.index', $scope + ['category_id' => $category->id, 'panel' => 'pool:A'], false);
+    $this->actingAs($user)->post($advance, $scope + ['pool' => 'A'])->assertSessionHasErrors('category');
+    $preliminaries['A']->embuScores()->update(['status' => 'verified']);
+
+    $this->get(route('admin.panitera.matches.show', $scope + ['tournamentMatch' => $preliminaries['A']]))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('categorySummary.can_save_pool_finalists', true));
+    $category->update(['scoring_locked_at' => now()]);
+    $this->post($advance, $scope + ['pool' => 'A'])->assertSessionHasErrors('category');
+    expect($finals['A']->fresh()->metadata['placeholder'])->toBeTrue();
+    $this->post("/admin/panitera/scoring/categories/{$category->id}/unlock", $scope + ['redirect_to' => $boardUrl])->assertRedirect($boardUrl);
+    $this->post($advance, $scope + ['pool' => 'A'])->assertSessionHasNoErrors();
+    expect($finals['A']->fresh()->participant_label)->toBe('Peserta A')
+        ->and($finals['B']->fresh()->metadata['placeholder'])->toBeTrue();
+    $this->get($boardUrl)->assertInertia(fn (Assert $page) => $page
+        ->where('embuData.saved_finalists_by_pool.A.count', 1)
+        ->where('embuData.saved_finalists_by_pool.A.preliminary_match_ids.0', $preliminaries['A']->id)
+        ->missing('embuData.saved_finalists_by_pool.B')
+        ->where('embuData.pending_finalist_pools', ['B']));
+
+    $legacyMetadata = $finals['A']->fresh()->metadata;
+    unset($legacyMetadata['source_match_id']);
+    $finals['A']->update(['metadata' => $legacyMetadata]);
+    $this->get($boardUrl)->assertInertia(fn (Assert $page) => $page
+        ->where('embuData.saved_finalists_by_pool.A.preliminary_match_ids.0', $preliminaries['A']->id));
+    $this->post($lock, $scope)->assertSessionHasErrors('category');
+
+    $preliminaries['B']->embuScores()->update(['status' => 'verified']);
+    $this->post($advance, $scope + ['pool' => 'B'])->assertSessionHasNoErrors();
+    $this->post($lock, $scope)->assertSessionHasErrors('category');
+    foreach ($finals as $final) {
+        $final->embuScores()->create($scoreData + ['event_id' => $event->id, 'status' => 'verified']);
+    }
+    $this->post($lock, $scope)->assertSessionHasErrors('category');
+    $finals['B']->embuScores()->update(['final_score' => 72]);
+    $this->post($advance, $scope + ['pool' => 'A'])->assertSessionHasNoErrors();
+    expect($finals['A']->embuScores()->count())->toBe(1);
+    $this->post($lock, $scope)->assertSessionHasNoErrors();
+    expect($category->fresh()->scoring_locked_at)->not->toBeNull();
+});
+
 test('embu boundary ties block finalist generation', function () {
     $event = createPaniteraEvent('Event Seri Batas Kuota');
     $user = createPaniteraUser($event);
@@ -2555,13 +3045,14 @@ test('panitera views embu result as read-only while admin can input and update s
 
     // 1. Panitera only views recap (canInputScore = false, canOverrideScore = false)
     $this->actingAs($panitera)
-        ->get("/admin/panitera/scoring/embu-result?event_id={$event->id}&category={$category->id}")
+        ->get("/admin/panitera/scoring/embu-result?event_id={$event->id}&category={$category->id}&match_id={$match->id}")
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Panitera/EmbuResult')
             ->where('canManage', true)
             ->where('canInputScore', false)
             ->where('canOverrideScore', false)
+            ->where('focusMatchId', null)
         );
 
     // Panitera cannot manually post scores from recap
@@ -2576,13 +3067,14 @@ test('panitera views embu result as read-only while admin can input and update s
 
     // 2. Admin has full rights (canInputScore = true, canOverrideScore = true)
     $this->actingAs($admin)
-        ->get("/admin/panitera/scoring/embu-result?event_id={$event->id}&category={$category->id}")
+        ->get("/admin/panitera/scoring/embu-result?event_id={$event->id}&category={$category->id}&match_id={$match->id}")
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('Admin/Panitera/EmbuResult')
             ->where('canManage', true)
             ->where('canInputScore', true)
             ->where('canOverrideScore', true)
+            ->where('focusMatchId', $match->id)
         );
 
     // Admin can input initial score
@@ -2615,6 +3107,93 @@ test('panitera views embu result as read-only while admin can input and update s
     $updatedScore = $score->fresh();
     expect((float) $updatedScore->middle_score)->toBe(246.0)
         ->and($updatedScore->notes)->toBe('Koreksi nilai oleh Admin');
+});
+
+test('Randori selects the requested category without resending the event and court choices', function () {
+    $event = createPaniteraEvent('Event Rekap Randori');
+    $user = createPaniteraUser($event);
+    createPaniteraCategory($event, 'Randori A', 'randori', 'single_elimination');
+    [$selected, $drawing] = createPaniteraCategory($event, 'Randori B', 'randori', 'single_elimination');
+    [$foreign] = createPaniteraCategory(createPaniteraEvent('Event Randori Lain'), 'Randori A', 'randori', 'single_elimination');
+
+    $drawing->update(['participant_count' => 2]);
+    $court = EventCourt::create(['event_id' => $event->id, 'name' => 'Court Rekap', 'order' => 1, 'is_active' => true]);
+    $bye = TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $selected->id,
+        'tournament_drawing_id' => $drawing->id,
+        'event_court_id' => $court->id,
+        'match_sequence' => 1,
+        'is_bye' => true,
+    ]);
+    $final = TournamentMatch::factory()->create([
+        'event_id' => $event->id,
+        'event_match_category_id' => $selected->id,
+        'tournament_drawing_id' => $drawing->id,
+        'event_court_id' => $court->id,
+        'phase' => 'final',
+        'match_sequence' => 2,
+        'status' => 'completed',
+        'metadata' => [
+            'red' => ['key' => 'tim-aka', 'label' => 'Kenshi Aka', 'contingent_name' => 'Kontingen Aka'],
+            'blue' => ['key' => 'tim-shiro', 'label' => 'Kenshi Shiro', 'contingent_name' => 'Kontingen Shiro'],
+        ],
+    ]);
+    RandoriScore::factory()->create(['event_id' => $event->id, 'tournament_match_id' => $final->id]);
+
+    $route = 'admin.panitera.randori-result.index';
+    $response = $this->actingAs($user)->get(route($route, ['event_id' => $event->id]))->assertOk();
+    $partialHeaders = [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $response->inertiaPage()['version'],
+        'X-Inertia-Partial-Component' => 'Admin/Panitera/RandoriResult',
+        'X-Inertia-Partial-Data' => 'selectedCategory,categoryDetails,matches,championship',
+    ];
+
+    $selectedUrl = route($route, ['event_id' => $event->id, 'category' => $selected->id]);
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $full = $this->get($selectedUrl, array_intersect_key($partialHeaders, array_flip(['X-Inertia', 'X-Inertia-Version'])))->assertOk();
+        $fullQueries = DB::getQueryLog();
+        DB::flushQueryLog();
+
+        $partial = $this->get($selectedUrl, $partialHeaders)->assertOk();
+        $partialQueries = collect(DB::getQueryLog())->pluck('query');
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    $partial->assertJsonPath('props.selectedCategory', $selected->id)
+        ->assertJsonPath('props.categoryDetails.name', 'Randori B')
+        ->assertJsonPath('props.matches.0.is_bye', true)
+        ->assertJsonPath('props.matches.1.score.winner_corner', 'aka')
+        ->assertJsonPath('props.matches.1.aka_contingent', 'Kontingen Aka')
+        ->assertJsonPath('props.championship.generation_ready', true)
+        ->assertJsonPath('props.championship.candidates.0.label', 'Kenshi Aka')
+        ->assertJsonMissingPaths(['props.categories', 'props.courts', 'props.events']);
+    expect($partialQueries->count())->toBeLessThan(count($fullQueries))
+        ->and(strlen($partial->getContent()))->toBeLessThan(strlen($full->getContent()))
+        ->and($partialQueries->filter(fn (string $sql): bool => str_contains($sql, 'from "tournament_matches"')))->toHaveCount(1)
+        ->and($partialQueries->filter(fn (string $sql): bool => str_contains($sql, 'from "randori_scores"')))->toHaveCount(1)
+        ->and($partialQueries->filter(fn (string $sql): bool => preg_match('/^(insert|update|delete) .*tournament_matches/i', $sql) === 1))->toBeEmpty()
+        ->and($bye->fresh()->status)->toBe('pending');
+
+    $otherCourt = EventCourt::create(['event_id' => $event->id, 'name' => 'Court Lain', 'order' => 2, 'is_active' => true]);
+    assignPaniteraUserToCourt($event, $user, $otherCourt);
+    $this->get($selectedUrl)->assertInertia(fn (Assert $page) => $page
+        ->where('selectedCategory', $selected->id)
+        ->where('canViewCategoryResults', false)
+        ->where('championship', null)
+        ->has('matches', 0)
+        ->has('courts', 1)
+        ->where('courts.0.id', $otherCourt->id));
+
+    $this->get(route($route, ['event_id' => $event->id, 'category' => $foreign->id]), $partialHeaders)
+        ->assertOk()
+        ->assertJsonPath('props.selectedCategory', null)
+        ->assertJsonPath('props.matches', []);
 });
 
 test('randori 2x waza-ari automatically triggers waza-ari awasete ippon and records win method', function () {
@@ -2958,6 +3537,16 @@ test('panitera category lock enforces view-only read-only mode and default redir
 
     expect($category->fresh()->scoring_locked_at)->not->toBeNull();
 
+    $this->postJson("/admin/panitera/scoring/embu-result/{$match->id}", [
+        'event_id' => $event->id,
+        'judge_scores' => [70],
+        'tiebreak_round' => 0,
+    ])->assertUnprocessable()->assertJsonValidationErrors('category');
+    $this->postJson("/admin/panitera/scoring/embu-result/{$category->id}/resolve-tiebreak-ranks", [
+        'event_id' => $event->id,
+        'ranks' => [$match->id],
+    ])->assertUnprocessable()->assertJsonValidationErrors('category');
+
     // Workflow actions should now be rejected as read-only
     $this->actingAs($user)
         ->put("/admin/panitera/scoring/matches/{$match->id}/workflow", [
@@ -3054,4 +3643,77 @@ test('panitera dashboard orders categories by earliest scheduled match time when
         ->where('categories.1.id', $cat2->id)
         ->where('categories.2.id', $cat3->id)
     );
+});
+
+test('embu match detail avoids duplicate EmbuResultService queries and skips static props on partial reload', function () {
+    $event = createPaniteraEvent('Event Budget Query Embu');
+    $user = createPaniteraUser($event);
+    [$category, $drawing] = createPaniteraCategory($event, 'Embu Berpasangan', 'embu', 'embu_pool_final');
+    $court = EventCourt::create([
+        'event_id' => $event->id,
+        'name' => 'Court 1',
+        'order' => 1,
+        'is_active' => true,
+    ]);
+
+    $match = TournamentMatch::create([
+        'tournament_drawing_id' => $drawing->id,
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'event_court_id' => $court->id,
+        'phase' => 'preliminary',
+        'pool' => 'A',
+        'round_label' => 'Penyisihan Pool A',
+        'match_sequence' => 1,
+        'participant_label' => 'Tim Alpha',
+        'metadata' => ['placeholder' => false],
+    ]);
+
+    // Placeholder final match so pendingFinalistPools() triggers preliminaryRankings() & boundaryTies()
+    TournamentMatch::create([
+        'tournament_drawing_id' => $drawing->id,
+        'event_id' => $event->id,
+        'event_match_category_id' => $category->id,
+        'event_court_id' => $court->id,
+        'phase' => 'final',
+        'round_label' => 'Final',
+        'match_sequence' => 2,
+        'metadata' => ['placeholder' => true, 'source_pool' => 'A'],
+    ]);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+
+    $fullResponse = $this->actingAs($user)
+        ->get("/admin/panitera/scoring/matches/{$match->id}?event_id={$event->id}");
+
+    $fullResponse->assertOk();
+    $fullQueries = DB::getQueryLog();
+    $fullDuplicates = collect($fullQueries)
+        ->filter(fn (array $q): bool => str_contains($q['query'], 'embu_') || str_contains($q['query'], 'tournament_matches'))
+        ->groupBy(fn (array $q): string => $q['query'].'|'.json_encode($q['bindings']))
+        ->map->count()
+        ->filter(fn (int $count): bool => $count > 1);
+    expect($fullDuplicates->all())->toBeEmpty();
+
+    DB::flushQueryLog();
+    $inertiaVersion = app(HandleInertiaRequests::class)->version(request()) ?? '';
+    $partialResponse = $this->actingAs($user)
+        ->withHeaders([
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => $inertiaVersion,
+            'X-Inertia-Partial-Component' => 'Admin/Panitera/MatchDetail',
+            'X-Inertia-Partial-Data' => 'match,judgeProgress,embuTies,categorySummary,serverNowMs',
+        ])
+        ->get("/admin/panitera/scoring/matches/{$match->id}?event_id={$event->id}");
+
+    $partialResponse->assertOk();
+    $partialQueries = DB::getQueryLog();
+    $partialDuplicates = collect($partialQueries)
+        ->filter(fn (array $q): bool => str_contains($q['query'], 'embu_') || str_contains($q['query'], 'tournament_matches'))
+        ->groupBy(fn (array $q): string => $q['query'].'|'.json_encode($q['bindings']))
+        ->map->count()
+        ->filter(fn (int $count): bool => $count > 1);
+    expect($partialDuplicates->all())->toBeEmpty()
+        ->and(count($partialQueries))->toBeLessThan(count($fullQueries));
 });

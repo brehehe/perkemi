@@ -79,6 +79,22 @@ class PaniteraCourtAccess
         return $courtIds;
     }
 
+    /** @param Collection<int, string>|null $assignedCourtIds */
+    public function coversCategory(Event $event, string $categoryId, ?Collection $assignedCourtIds): bool
+    {
+        return $assignedCourtIds === null || ! TournamentMatch::query()
+            ->whereBelongsTo($event)
+            ->where('event_match_category_id', $categoryId)
+            ->where('is_bye', false)
+            ->where(fn ($matches) => $matches->whereNull('event_court_id')->orWhereNotIn('event_court_id', $assignedCourtIds))
+            ->exists();
+    }
+
+    public function ensureCategoryIsAccessible(Request $request, Event $event, string $categoryId): void
+    {
+        abort_unless($this->coversCategory($event, $categoryId, $this->assignedCourtIds($request, $event)), 403);
+    }
+
     public function ensureMatchIsAccessible(Request $request, Event $event, TournamentMatch $match): void
     {
         $courtIds = $this->assignedCourtIds($request, $event);

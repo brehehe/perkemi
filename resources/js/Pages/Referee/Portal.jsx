@@ -1,5 +1,5 @@
 import Button from '@/Components/UI/Elements/Button';
-import Combobox from '@/Components/UI/Forms/Combobox';
+import WorkspaceHeader from './Partials/WorkspaceHeader';
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import Modal from '@/Components/UI/Overlays/Modal';
 import AdminLayout from '@/Layouts/AdminLayout';
@@ -306,8 +306,8 @@ function QrScannerModal({ target, onClose }) {
                         onClick={() => setActiveTab('camera')}
                         className={`flex-1 rounded-lg py-2 transition-all ${
                             activeTab === 'camera'
-                                ? 'bg-white text-[#17120f] shadow-xs'
-                                : 'text-[#655d56] hover:text-[#17120f]'
+                                ? 'bg-white text-slate-950 dark:text-slate-100 shadow-xs'
+                                : 'text-[#655d56] hover:text-slate-950 dark:text-slate-100'
                         }`}
                     >
                         <i className="fa-solid fa-camera mr-1.5" /> Scan Kamera
@@ -318,7 +318,7 @@ function QrScannerModal({ target, onClose }) {
                         className={`flex-1 rounded-lg py-2 transition-all ${
                             activeTab === 'code'
                                 ? 'bg-[#17120f] text-[#f0c060] shadow-xs'
-                                : 'text-[#655d56] hover:text-[#17120f]'
+                                : 'text-[#655d56] hover:text-slate-950 dark:text-slate-100'
                         }`}
                     >
                         <i className="fa-solid fa-keyboard mr-1.5" /> Masukkan Kode 6-Digit
@@ -379,7 +379,7 @@ function QrScannerModal({ target, onClose }) {
                                         value={manualUrl}
                                         onChange={(e) => setManualUrl(e.target.value)}
                                         placeholder="Tempel tautan check-in dari Panitera…"
-                                        className="min-h-10 flex-1 rounded-lg border border-[#d8d1c8] bg-white px-3 text-xs text-[#17120f] focus:border-[#d4a843] focus:outline-none"
+                                        className="min-h-10 flex-1 rounded-lg border border-[#d8d1c8] bg-white px-3 text-xs text-slate-950 dark:text-slate-100 focus:border-[#d4a843] focus:outline-none"
                                     />
                                     <Button type="submit" variant="dark" size="sm" className="shrink-0 text-xs">
                                         Buka
@@ -395,10 +395,10 @@ function QrScannerModal({ target, onClose }) {
                             <i className="fa-solid fa-key" aria-hidden="true" />
                         </div>
                         <div>
-                            <h3 className="text-base font-bold text-[#17120f]">
+                            <h3 className="text-base font-bold text-slate-950 dark:text-slate-100">
                                 Masukkan 6 Digit Kode Check-in
                             </h3>
-                            <p className="mt-1 text-xs text-[#70675f]">
+                            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
                                 Masukkan nomor 6 angka yang tertera di bawah QR pada layar meja Panitera.
                             </p>
                         </div>
@@ -416,7 +416,7 @@ function QrScannerModal({ target, onClose }) {
                                 }}
                                 placeholder="651234"
                                 autoFocus
-                                className="w-56 rounded-2xl border-2 border-amber-300 bg-amber-50/50 py-3 text-center font-mono text-3xl font-black tracking-[0.3em] text-[#17120f] focus:border-[#d4a843] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#d4a843]/20 transition-all shadow-inner"
+                                className="w-56 rounded-2xl border-2 border-amber-300 bg-amber-50/50 py-3 text-center font-mono text-3xl font-black tracking-[0.3em] text-slate-950 dark:text-slate-100 focus:border-[#d4a843] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#d4a843]/20 transition-all shadow-inner"
                             />
                         </div>
                         {codeError && (
@@ -442,9 +442,9 @@ function QrScannerModal({ target, onClose }) {
     );
 }
 
-export default function RefereePortal({ activeEvent, events = [], referee, attendance, assignments = [], activeMatch = null, evaluatedMatches = [], matches = [] }) {
+export default function RefereePortal({ activeEvent, events = [], referee, attendance, assignments = [], activeMatch = null, evaluatedMatches = [], submittedCount = 0 }) {
     const { flash = {} } = usePage().props;
-    const listScores = evaluatedMatches.length ? evaluatedMatches : matches;
+    const listScores = evaluatedMatches;
     const eventQuery = activeEvent?.id ? `?event_id=${encodeURIComponent(activeEvent.id)}` : '';
     const [scannerTarget, setScannerTarget] = useState(null);
     const [quickCode, setQuickCode] = useState('');
@@ -489,16 +489,33 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
     };
 
     useEffect(() => {
-        if (scannerTarget) return undefined;
+        if (scannerTarget || quickLoading) return undefined;
 
-        const interval = window.setInterval(() => router.reload({
-            only: ['attendance', 'assignments', 'activeMatch', 'evaluatedMatches', 'matches'],
-            preserveScroll: true,
-            preserveState: true,
-        }), 10000);
+        let inFlight = false;
+        let lastHistoryRefresh = Date.now();
+        const refresh = () => {
+            if (document.visibilityState !== 'visible' || inFlight) return;
 
-        return () => window.clearInterval(interval);
-    }, [scannerTarget]);
+            const includeHistory = Date.now() - lastHistoryRefresh >= 60000;
+            inFlight = true;
+            router.reload({
+                only: includeHistory
+                    ? ['attendance', 'assignments', 'activeMatch', 'evaluatedMatches', 'submittedCount']
+                    : ['attendance', 'assignments', 'activeMatch'],
+                onSuccess: () => {
+                    if (includeHistory) lastHistoryRefresh = Date.now();
+                },
+                onFinish: () => { inFlight = false; },
+            });
+        };
+        const interval = window.setInterval(refresh, 10000);
+        document.addEventListener('visibilitychange', refresh);
+
+        return () => {
+            window.clearInterval(interval);
+            document.removeEventListener('visibilitychange', refresh);
+        };
+    }, [activeEvent.id, scannerTarget, quickLoading]);
 
     const openEventScanner = () => setScannerTarget({
         type: 'event',
@@ -538,31 +555,21 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                         </div>
                     </div>
                 )}
-                <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-[#0f0d0b] via-[#211b16] to-[#0f0d0b] p-5 text-white shadow-xl md:p-6">
-                    <div className="absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#d4a843]/15 blur-3xl" />
-                    <div className="relative flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                        <div className="max-w-3xl">
-                            <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#e1b94e]"><i className="fa-solid fa-gavel" aria-hidden="true" /> Sistem Wasit per Event</p>
-                            <h1 className="mt-2 text-2xl font-bold leading-tight tracking-tight md:text-3xl">Selamat bertugas, {referee.name}</h1>
-                            <p className="mt-2.5 text-sm leading-relaxed text-white/70">Absensi event, check-in court, posisi dewan wasit, dan penilaian tersinkron dengan meja Panitera.</p>
-                            <p className="mt-3 flex w-full items-start gap-2 rounded-xl border border-[#d4a843]/30 bg-[#d4a843]/10 px-3 py-2 text-xs font-semibold leading-relaxed text-[#f0c060] sm:inline-flex sm:w-auto sm:items-center sm:rounded-full sm:py-1"><i className="fa-solid fa-trophy mt-0.5 shrink-0 sm:mt-0" aria-hidden="true" /><span className="min-w-0 break-words">{activeEvent.name} · {activeEvent.city}</span></p>
-                        </div>
-                        {events.length > 1 && <Combobox label="Event tugas" labelClassName="text-white/60" containerClassName="w-full xl:w-96" value={activeEvent.id} clearable={false} onChange={(value) => router.get('/wasit', { event_id: value })} options={events.map((event) => ({ value: event.id, label: event.name, sublabel: [event.status_label, event.date_label, event.city].filter(Boolean).join(' · ') }))} />}
-                    </div>
-                </section>
+                <WorkspaceHeader title="Portal Wasit" activeEvent={activeEvent} events={events}
+                    refereeName={referee.name} currentPath="/wasit" />
 
                 {/* Alternatif Check-in Cepat Menggunakan Kode 6-Digit */}
-                <section className="rounded-2xl border border-amber-200/90 bg-gradient-to-r from-amber-50/90 via-[#fffdf9] to-amber-50/60 p-4 sm:p-5 shadow-xs">
+                <section className="rounded-2xl border border-amber-200/90 bg-gradient-to-r from-amber-50/90 via-[#fffdf9] to-amber-50/60 p-4 sm:p-5 shadow-xs dark:border-amber-800 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900">
                     <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                         <div className="flex items-start gap-3.5">
                             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-800 text-lg shadow-inner">
                                 <i className="fa-solid fa-keyboard" aria-hidden="true" />
                             </span>
                             <div>
-                                <h2 className="text-sm font-bold text-[#17120f]">
+                                <h2 className="text-sm font-bold text-slate-950 dark:text-slate-100">
                                     Check-in Menggunakan Kode 6-Digit (Tanpa Kamera)
                                 </h2>
-                                <p className="mt-0.5 text-xs text-[#70675f] leading-relaxed">
+                                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                                     Kamera bermasalah atau buram? Masukkan 6 angka kode yang tertera di bawah QR meja Panitera untuk check-in event atau court langsung.
                                 </p>
                             </div>
@@ -573,13 +580,16 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                                 inputMode="numeric"
                                 pattern="[0-9]*"
                                 maxLength={6}
+                                aria-label="Kode check-in enam digit"
+                                aria-describedby={quickError ? 'quick-code-error' : undefined}
+                                aria-invalid={Boolean(quickError)}
                                 value={quickCode}
                                 onChange={(e) => {
                                     setQuickCode(e.target.value.replace(/\D/g, ''));
                                     if (quickError) setQuickError('');
                                 }}
                                 placeholder="651234"
-                                className="min-h-11 w-32 rounded-xl border border-[#d8d1c8] bg-white px-3 text-center font-mono text-base font-black tracking-widest text-[#17120f] focus:border-[#d4a843] focus:outline-none focus:ring-2 focus:ring-[#d4a843]/20"
+                                className="min-h-11 w-full min-w-0 rounded-xl sm:w-32 border border-[#d8d1c8] bg-white px-3 text-center font-mono text-base font-black tracking-widest text-slate-950 dark:text-slate-100 focus:border-[#d4a843] focus:outline-none focus:ring-2 focus:ring-[#d4a843]/20"
                             />
                             <Button
                                 type="submit"
@@ -594,31 +604,31 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                         </form>
                     </div>
                     {quickError && (
-                        <p className="mt-2.5 text-xs font-semibold text-rose-700 flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                        <p id="quick-code-error" role="alert" className="mt-2.5 text-xs font-semibold text-rose-700 flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg p-2">
                             <i className="fa-solid fa-circle-exclamation text-rose-600" /> {quickError}
                         </p>
                     )}
                 </section>
 
                 <section className="grid gap-4 md:grid-cols-3" aria-label="Status Wasit">
-                    <article className={`rounded-2xl border p-5 shadow-sm ${attendance.event_present ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+                    <article className={`rounded-2xl border p-5 shadow-sm ${attendance.event_present ? 'border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40' : 'border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40'}`}>
                         <div className="flex items-center justify-between gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#b8872d]"><i className="fa-solid fa-qrcode" aria-hidden="true" /></span><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${attendance.event_present ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}`}>{attendance.event_present ? 'Hadir' : 'Belum Scan'}</span></div>
-                        <h2 className="mt-4 text-sm font-bold text-[#17120f]">Absensi Event</h2>
-                        <p className="mt-1 text-xs leading-5 text-[#6f665d]">{attendance.event_present ? `Tercatat ${attendance.event_checked_in_at}` : 'Scan QR event yang ditampilkan Panitera.'}</p>
+                        <h2 className="mt-4 text-sm font-bold text-slate-950 dark:text-slate-100">Absensi Event</h2>
+                        <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{attendance.event_present ? `Tercatat ${attendance.event_checked_in_at}` : 'Scan QR event yang ditampilkan Panitera.'}</p>
                         {!attendance.event_present && <Button variant="dark" className="mt-4 w-full" onClick={openEventScanner} iconLeft={<i className="fa-solid fa-camera" aria-hidden="true" />}>Scan QR Absensi</Button>}
                     </article>
-                    <article className="rounded-2xl border border-[#e5ded4] bg-white p-5 shadow-sm"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><i className="fa-solid fa-map-location-dot" aria-hidden="true" /></span><h2 className="mt-4 text-sm font-bold text-[#17120f]">Penugasan Court</h2><p className="mt-1 text-2xl font-black text-[#17120f]">{assignments.length}</p><p className="text-xs text-[#7a746e]">court aktif</p></article>
-                    <article className="rounded-2xl border border-[#e5ded4] bg-white p-5 shadow-sm"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><i className="fa-solid fa-circle-check" aria-hidden="true" /></span><h2 className="mt-4 text-sm font-bold text-[#17120f]">Selesai Dinilai</h2><p className="mt-1 text-2xl font-black text-[#17120f]">{listScores.length}</p><p className="text-xs text-[#7a746e]">pertandingan telah dinilai</p></article>
+                    <article className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900 shadow-sm"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><i className="fa-solid fa-map-location-dot" aria-hidden="true" /></span><h2 className="mt-4 text-sm font-bold text-slate-950 dark:text-slate-100">Penugasan Court</h2><p className="mt-1 text-2xl font-black text-slate-950 dark:text-slate-100">{assignments.length}</p><p className="text-xs text-slate-600 dark:text-slate-300">court aktif</p></article>
+                    <article className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900 shadow-sm"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><i className="fa-solid fa-circle-check" aria-hidden="true" /></span><h2 className="mt-4 text-sm font-bold text-slate-950 dark:text-slate-100">Selesai Dinilai</h2><p className="mt-1 text-2xl font-black text-slate-950 dark:text-slate-100">{submittedCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">nilai telah dikirim</p></article>
                 </section>
 
                 {/* Pertandingan Aktif Saat Ini yang Sedang Dinilai */}
                 {activeMatch && (
-                    <section className="relative overflow-hidden rounded-2xl border-2 border-[#b92f24] bg-gradient-to-r from-[#fff5f5] to-white p-5 shadow-md" aria-label="Pertandingan sedang aktif">
+                    <section className="relative overflow-hidden rounded-2xl border-2 border-[#b92f24] bg-rose-50 p-5 dark:border-rose-700 dark:bg-slate-900 shadow-md" aria-label="Pertandingan sedang aktif">
                         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                             <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <span className="animate-pulse rounded-full bg-[#b92f24] px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white">
-                                        <i className="fa-solid fa-play mr-1.5" aria-hidden="true" /> Sedang Berlangsung
+                                    <span className="rounded-full bg-[#b92f24] px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white">
+                                        <i className="fa-solid fa-play mr-1.5" aria-hidden="true" /> {activeMatch.status_label}
                                     </span>
                                     <span className="rounded-full bg-blue-100 px-2.5 py-1 text-[10px] font-bold uppercase text-blue-800">
                                         {activeMatch.court_name}
@@ -627,42 +637,40 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                                         Partai #{activeMatch.sequence} · {activeMatch.round_label}
                                     </span>
                                 </div>
-                                <h2 className="mt-2 text-lg font-black text-[#17120f] sm:text-xl">{activeMatch.category_name}</h2>
-                                <p className="mt-1 text-sm font-semibold text-[#514a43]">
+                                <h2 className="mt-2 text-lg font-black text-slate-950 dark:text-slate-100 sm:text-xl">{activeMatch.category_name}</h2>
+                                <p className="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">
                                     <i className="fa-solid fa-users mr-1.5 text-[#b92f24]" aria-hidden="true" />
-                                    Peserta: <strong className="text-[#17120f]">{activeMatch.participant}</strong>
+                                    Peserta: <strong className="text-slate-950 dark:text-slate-100">{activeMatch.participant}</strong>
                                 </p>
                             </div>
                             <div className="shrink-0">
-                                <Link
-                                    href={activeMatch.scoring_url}
-                                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#b92f24] px-6 text-sm font-bold text-white shadow-lg shadow-red-900/20 hover:bg-[#99251c] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b92f24]"
-                                >
-                                    <i className="fa-solid fa-star" aria-hidden="true" />
-                                    Buka Papan Penilaian
-                                </Link>
+                                {assignments.some((assignment) => assignment.court_id === activeMatch.court_id && assignment.is_checked_in) ? (
+                                    <Link href={activeMatch.scoring_url} className="inline-flex min-h-11 items-center rounded-lg bg-red-700 px-4 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2">
+                                        Buka Papan Penilaian
+                                    </Link>
+                                ) : <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Check-in event dan court untuk mulai menilai.</p>}
                             </div>
                         </div>
                     </section>
                 )}
 
                 <section className="rounded-2xl border border-[#e5ded4] bg-white p-4 shadow-sm sm:p-5" aria-labelledby="referee-assignment-title">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between"><div><h2 id="referee-assignment-title" className="text-lg font-bold text-[#17120f]">Posisi Dewan Wasit</h2><p className="mt-1 text-sm text-[#7a746e]">Posisi ditetapkan Panitera. Scan QR court sebelum membuka papan penilaian.</p></div><p className="break-words text-xs text-[#8a8179]">{referee.license_number || 'Nomor lisensi belum diisi'} · {referee.certification_level || referee.dan_grade || 'Sertifikasi belum diisi'}</p></div>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between"><div><h2 id="referee-assignment-title" className="text-lg font-bold text-slate-950 dark:text-slate-100">Posisi Dewan Wasit</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Posisi ditetapkan Panitera. Scan QR court sebelum membuka papan penilaian.</p></div><p className="break-words text-xs text-[#8a8179]">{referee.license_number || 'Nomor lisensi belum diisi'} · {referee.certification_level || referee.dan_grade || 'Sertifikasi belum diisi'}</p></div>
                     <div className="mt-5 grid gap-4 lg:grid-cols-2">
-                        {assignments.map((assignment) => <article key={`${assignment.court_id}-${assignment.role}`} className="rounded-xl border border-[#e6dfd6] bg-[#fbfaf8] p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#a57622]">{assignment.role_label}</p><h3 className="mt-1 text-base font-bold text-[#17120f]">{assignment.court_name}</h3><p className="mt-0.5 text-xs text-[#7a746e]">{assignment.court_location || 'Lokasi court belum dicatat'}</p></div><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${assignment.is_checked_in ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{assignment.is_checked_in ? 'Aktif' : 'Wajib Scan QR'}</span></div>{assignment.is_checked_in && <p className="mt-3 text-xs text-emerald-700">Check-in court tercatat {assignment.checked_in_at}.</p>}{!assignment.is_checked_in && <Button variant="gold" className="mt-4 w-full" onClick={() => openCourtScanner(assignment)} iconLeft={<i className="fa-solid fa-camera" aria-hidden="true" />}>Scan QR Court</Button>}<Link href={`/admin/arbitrase/scoring${eventQuery}&court_id=${encodeURIComponent(assignment.court_id)}`} aria-disabled={!assignment.is_checked_in} className={`${assignment.is_checked_in ? 'mt-4' : 'mt-2'} inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 ${assignment.is_checked_in ? 'bg-[#17120f] text-white hover:bg-[#2b2520] focus-visible:outline-[#d4a843]' : 'pointer-events-none bg-[#e9e4dd] text-[#9c948b]'}`}><i className="fa-solid fa-star" aria-hidden="true" /> Buka Papan Penilaian</Link></article>)}
-                        {assignments.length === 0 && <div className="rounded-xl border border-dashed border-[#d9d3c9] p-8 text-center text-sm text-[#7a746e] lg:col-span-2"><i className="fa-solid fa-user-clock mb-3 block text-2xl text-[#d4a843]" aria-hidden="true" />Panitera belum menetapkan Anda ke salah satu dari lima posisi court.</div>}
+                        {assignments.map((assignment) => <article key={`${assignment.court_id}-${assignment.role}`} className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#a57622]">{assignment.role_label}</p><h3 className="mt-1 text-base font-bold text-slate-950 dark:text-slate-100">{assignment.court_name}</h3><p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{assignment.court_location || 'Lokasi court belum dicatat'}</p></div><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${assignment.is_checked_in ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{assignment.is_checked_in ? 'Aktif' : 'Wajib Scan QR'}</span></div>{assignment.is_checked_in && <p className="mt-3 text-xs text-emerald-700">Check-in court tercatat {assignment.checked_in_at}.</p>}{!assignment.is_checked_in && <Button variant="gold" className="mt-4 w-full" onClick={() => openCourtScanner(assignment)} iconLeft={<i className="fa-solid fa-camera" aria-hidden="true" />}>Scan QR Court</Button>}{assignment.is_checked_in && <Link href={`/admin/arbitrase/scoring${eventQuery}&court_id=${encodeURIComponent(assignment.court_id)}`} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-100 dark:text-slate-950">Buka Papan Penilaian</Link>}</article>)}
+                        {assignments.length === 0 && <div className="rounded-xl border border-dashed border-[#d9d3c9] p-8 text-center text-sm text-slate-600 dark:text-slate-300 lg:col-span-2"><i className="fa-solid fa-user-clock mb-3 block text-2xl text-[#d4a843]" aria-hidden="true" />Panitera belum menetapkan Anda ke salah satu dari lima posisi court.</div>}
                     </div>
                 </section>
 
-                {/* Daftar Pertandingan Yang Telah Selesai Dinilai */}
-                <section className="overflow-hidden rounded-2xl border border-[#e5ded4] bg-white shadow-sm" aria-labelledby="referee-scored-title">
+                {/* Penilaian Terbaru */}
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900" aria-labelledby="referee-scored-title">
                     <div className="border-b border-[#e9e2d8] p-4 sm:p-5">
                         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                             <div>
-                                <h2 id="referee-scored-title" className="text-lg font-bold text-[#17120f]">Daftar Pertandingan Yang Telah Selesai Dinilai</h2>
-                                <p className="mt-1 text-sm text-[#7a746e]">Hanya menampilkan data atlet/partai yang telah Anda nilai (jadwal partai berikutnya disembunyikan untuk menjaga integritas penilaian).</p>
+                                <h2 id="referee-scored-title" className="text-lg font-bold text-slate-950 dark:text-slate-100">Penilaian Terbaru</h2>
+                                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Maksimal 10 penilaian terakhir yang sudah dikirim.</p>
                             </div>
-                            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">Total: {listScores.length} Atlet</span>
+                            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">{listScores.length} nilai</span>
                         </div>
                     </div>
                     {listScores.length ? (
@@ -683,15 +691,15 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                                 <tbody className="divide-y divide-[#eee8e0]">
                                     {listScores.map((score, index) => (
                                         <tr key={score.id || index} className="hover:bg-[#fcfaf7]">
-                                            <td data-label="No." className="px-4 py-4 text-center font-bold text-[#17120f]">{index + 1}</td>
+                                            <td data-label="No." className="px-4 py-4 text-center font-bold text-slate-950 dark:text-slate-100">{index + 1}</td>
                                             <td data-label="Nama Atlet" className="px-4 py-4 font-bold text-[#0c203b]">{score.participant}</td>
-                                            <td data-label="Kontingen" className="px-4 py-4 text-[#514a43]">{score.contingent || '—'}</td>
+                                            <td data-label="Kontingen" className="px-4 py-4 text-slate-700 dark:text-slate-200">{score.contingent || '—'}</td>
                                             <td data-label="Kategori" className="px-4 py-4">
-                                                <span className="font-semibold text-[#17120f]">{score.category_name}</span>
+                                                <span className="font-semibold text-slate-950 dark:text-slate-100">{score.category_name}</span>
                                                 <p className="mt-0.5 text-xs text-[#847b73]">Partai #{score.sequence} · {score.court}</p>
                                             </td>
-                                            <td data-label="Nilai Teknik" className="px-4 py-4 text-center font-mono font-bold text-[#17120f]">{score.technique_subtotal ?? '-'}</td>
-                                            <td data-label="Nilai Ekspresi" className="px-4 py-4 text-center font-mono font-bold text-[#17120f]">{score.expression_subtotal ?? '-'}</td>
+                                            <td data-label="Nilai Teknik" className="px-4 py-4 text-center font-mono font-bold text-slate-950 dark:text-slate-100">{score.technique_subtotal ?? '-'}</td>
+                                            <td data-label="Nilai Ekspresi" className="px-4 py-4 text-center font-mono font-bold text-slate-950 dark:text-slate-100">{score.expression_subtotal ?? '-'}</td>
                                             <td data-label="Nilai Akhir" className="px-4 py-4 text-center font-mono text-base font-black text-[#0f172a]">{score.total_score ?? '-'}</td>
                                             <td data-label="Status" className="px-4 py-4 text-center">
                                                 <span className="inline-block rounded-full bg-[#008b51] px-3 py-1 text-[11px] font-bold text-white shadow-sm">
@@ -704,7 +712,7 @@ export default function RefereePortal({ activeEvent, events = [], referee, atten
                             </table>
                         </TableContainer>
                     ) : (
-                        <div className="p-8 text-center text-sm text-[#7a746e]">
+                        <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-300">
                             <i className="fa-solid fa-clipboard-check mb-2 block text-2xl text-slate-400" aria-hidden="true" />
                             Belum ada pertandingan yang selesai Anda nilai pada event ini.
                         </div>

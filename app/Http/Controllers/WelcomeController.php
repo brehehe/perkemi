@@ -35,8 +35,9 @@ class WelcomeController extends Controller
                 ->find($setting->featured_event_id),
             SiteSetting::HomeUpcomingEvent => Event::query()
                 ->where('status', '!=', EventStatus::Draft)
-                ->whereDate('end_date', '>=', now()->toDateString())
+                ->whereDate('end_date', '>=', today())
                 ->orderBy('start_date')
+                ->orderBy('id')
                 ->first(),
             default => null,
         };

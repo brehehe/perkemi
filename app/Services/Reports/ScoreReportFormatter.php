@@ -46,11 +46,12 @@ class ScoreReportFormatter
     ) {}
 
     /** @return array<string, mixed> */
-    public function embu(EmbuJudgeScore $score, Event $event): array
+    public function embu(EmbuJudgeScore $score, Event $event, bool $includeTechniques = true): array
     {
         $match = $score->tournamentMatch;
+        $cacheKey = $includeTechniques ? $match?->id : $match?->id.':roster';
         $participant = $match
-            ? ($this->participantCache[$match->id] ??= $this->participantDetails->forMatch($event, $match))
+            ? ($this->participantCache[$cacheKey] ??= $this->participantDetails->forMatch($event, $match, $includeTechniques))
             : ['kind' => 'Tim Embu', 'contingent_name' => null, 'athletes' => [], 'techniques' => []];
 
         return [

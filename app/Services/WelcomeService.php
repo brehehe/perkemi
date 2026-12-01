@@ -26,11 +26,20 @@ class WelcomeService
     public function getLandingData(string $search = '', string $status = 'all'): array
     {
         $today = today();
-        $statusCounts = ['all' => $this->publicEvents()->count()];
-
-        foreach (['upcoming', 'ongoing', 'completed'] as $phase) {
-            $statusCounts[$phase] = $this->filterByPhase($this->publicEvents(), $phase, $today)->count();
-        }
+        $date = $today->toDateString();
+        $completed = EventStatus::Completed->value;
+        $counts = $this->publicEvents()
+            ->selectRaw('count(*) as total')
+            ->selectRaw('count(case when status = ? or date(end_date) < ? then 1 end) as completed', [$completed, $date])
+            ->selectRaw('count(case when status != ? and date(start_date) <= ? and date(end_date) >= ? then 1 end) as ongoing', [$completed, $date, $date])
+            ->selectRaw('count(case when status != ? and date(start_date) > ? and date(end_date) >= ? then 1 end) as upcoming', [$completed, $date, $date])
+            ->firstOrFail();
+        $statusCounts = [
+            'all' => (int) $counts->total,
+            'upcoming' => (int) $counts->upcoming,
+            'ongoing' => (int) $counts->ongoing,
+            'completed' => (int) $counts->completed,
+        ];
 
         $query = $this->publicEvents()
             ->withCount([

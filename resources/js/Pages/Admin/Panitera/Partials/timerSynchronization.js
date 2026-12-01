@@ -38,20 +38,18 @@ export function createServerClock(now = monotonicNow, initialServerNowMs = null)
         previousAt = at;
         previousServerTime = ms;
         targetOffset = ms - at;
-        clock.synchronized = true;
     };
 
     const clock = {
         synchronized: false,
+        hasSample: false,
         uncertaintyMs: null,
         seed,
         recalibrate() {
             samples = [];
-            targetOffset = null;
             sampleCount = 0;
-            previousAt = now();
-            previousServerTime = null;
             clock.synchronized = false;
+            clock.hasSample = false;
             clock.uncertaintyMs = null;
         },
         now() {
@@ -86,6 +84,7 @@ export function createServerClock(now = monotonicNow, initialServerNowMs = null)
             }
             targetOffset = best.offset;
             sampleCount += 1;
+            clock.hasSample = true;
             clock.synchronized = sampleCount >= 3;
             clock.uncertaintyMs = best.networkTime / 2;
             return true;
@@ -107,14 +106,17 @@ export function acceptTimerState(current, incoming, { canonical = false } = {}) 
     const sameMatch = current?.match_id === incoming.match_id;
     const currentVersion = timerVersion(current.timer);
     const incomingVersion = timerVersion(incoming.timer);
+    const observedAt = (state) => Number(state?.observed_at_ms ?? state?.server_now_ms) || 0;
 
     if (sameMatch && incomingVersion < currentVersion) return current;
     if (sameMatch && incomingVersion === currentVersion) {
-        if (!hasTimerStateConflict(current, incoming)) return current;
-        return canonical ? incoming : current;
+        if (!canonical || observedAt(incoming) < observedAt(current)) return current;
+        if (!hasTimerStateConflict(current, incoming)) {
+            return observedAt(incoming) > observedAt(current) ? { ...current, observed_at_ms: observedAt(incoming) } : current;
+        }
+        return incoming;
     }
 
-    const observedAt = (state) => Number(state?.observed_at_ms ?? state?.server_now_ms) || 0;
     if (!sameMatch && observedAt(incoming) <= observedAt(current)) return current;
 
     return incoming;
@@ -125,9 +127,7 @@ export function calculateElapsedMilliseconds(timer, serverClock) {
     const startedAt = Number(timer?.started_at_ms) || Date.parse(timer?.started_at);
     if (timer?.status !== 'running' || !Number.isFinite(startedAt)) return stored;
     const serverNow = serverClock?.now ? serverClock.now() : null;
-    const currentNow = serverNow !== null ? serverNow : (typeof Date !== 'undefined' ? Date.now() : null);
-    if (currentNow === null) return stored;
-    return stored + Math.max(0, currentNow - startedAt);
+    return serverNow == null ? stored : stored + Math.max(0, serverNow - startedAt);
 }
 
 export const timerDurationMilliseconds = (timer) => Number(timer?.duration_ms) || Number(timer?.duration_seconds) * 1000 || 120000;
@@ -152,7 +152,29 @@ export function timerSynchronizationPollDelay({ connected, synchronized, timerSt
 
     const isRunning = timerStatus === 'running';
 
-    if (!connected) return isRunning ? 1000 : 2000;
+    if (!connected) return isRunning ? 500 : 1000;
 
-    return isRunning ? 2000 : 5000;
+    return isRunning ? 1500 : 5000;
+}
+
+export const timerConfirmationWindowMs = 2500;
+
+export function shouldShowRunningTimer(timer, confirmedAt, now) {
+    return timer?.status !== 'running' || (confirmedAt !== null && now - confirmedAt < timerConfirmationWindowMs);
+}
+
+export function monitorMatchForTimer(snapshot, state) {
+    if (!state?.match_id || !state.timer) return null;
+
+    const details = [snapshot.active_match, snapshot.last_result].find((match) => match?.id === state.match_id);
+    return {
+        id: state.match_id,
+        category_name: state.timer.category_name,
+        category_type: state.timer.category_type,
+        sequence: '—',
+        ...details,
+        status: state.match_status,
+        call_status: state.call_status,
+        timer: state.timer,
+    };
 }

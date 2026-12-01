@@ -4,8 +4,8 @@ namespace App\Http\Controllers\Admin\Panitera;
 
 use App\Enums\RefereeCourtRole;
 use App\Http\Controllers\Controller;
+use App\Models\EmbuScore;
 use App\Models\Event;
-use App\Models\EventCourtAssignment;
 use App\Models\TournamentMatch;
 use App\Services\EmbuParticipantDetails;
 use App\Services\Panitera\EmbuPenaltyCatalog;
@@ -16,8 +16,8 @@ use App\Services\Panitera\EventContext;
 use App\Services\Panitera\PaniteraCourtAccess;
 use App\Services\Panitera\PaniteraTimerState;
 use App\Services\Panitera\RandoriScoreDraftStore;
-use App\Services\Var\VarReviewService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -39,49 +39,74 @@ class PaniteraMatchController extends Controller
         $event = $eventContext->eventFor($request);
         abort_unless($tournamentMatch->event_id === $event->id, 404);
         $courtAccess->ensureMatchIsAccessible($request, $event, $tournamentMatch);
-
+        $assignedCourtIds = $courtAccess->assignedCourtIds($request, $event);
         $tournamentMatch->load([
-            'matchCategory:id,name,type,scoring_locked_at,scoring_locked_by',
-            'court.assignments',
+            'matchCategory:id,name,type,embu_composition_count,scoring_locked_at,scoring_locked_by',
+            'court:id,name,location',
+        ]);
+        $isEmbu = $tournamentMatch->matchCategory?->type === 'embu';
+        $canManage = $eventContext->canManage($request, $event);
+        $coversCategory = fn () => once(fn () => $courtAccess->coversCategory(
+            $event, $tournamentMatch->event_match_category_id, $assignedCourtIds,
+        ));
+        $embuData = fn () => once(fn () => $isEmbu
+            ? $this->embuData($event, $tournamentMatch, $penaltyCatalog, $penaltyState)
+            : ['judges' => [], 'parameters' => null, 'score' => null]);
+        $embuResults = app(EmbuResultService::class)->enableRequestCache();
+        $serverNow = now();
+
+        return Inertia::render('Admin/Panitera/MatchDetail', [
+            'activeEvent' => $event->only(['id', 'name', 'city', 'venue', 'start_date', 'end_date', 'tts_announcer_enabled', 'competition_mode']),
+            'events' => fn () => $eventContext->accessibleEvents($request),
+            'match' => fn () => $this->matchData($event, $tournamentMatch, $randoriDrafts, $penaltyCatalog, $penaltyState, $embuData()),
+            'participant' => fn () => $isEmbu ? $participantDetails->forMatch($event, $tournamentMatch) : null,
+            'judgeProgress' => fn () => $embuData()['judges'],
+            'embuTies' => fn () => $isEmbu && $canManage && ! $tournamentMatch->matchCategory?->scoring_locked_at && $coversCategory()
+                ? $embuResults->activeTies($tournamentMatch->matchCategory)->values()->all()
+                : [],
+            'nextMatch' => fn () => $this->nextMatchData($event, $tournamentMatch),
+            'categorySummary' => fn () => $this->categorySummary($event, $tournamentMatch, $assignedCourtIds, $coversCategory(), $embuResults),
+            'canManage' => $canManage,
+            'serverNowMs' => $serverNow->getTimestampMs(),
+            'timerStateUrl' => route('admin.panitera.matches.timer', ['tournamentMatch' => $tournamentMatch, 'event_id' => $event->id]),
+        ]);
+    }
+
+    /** @return array{judges: Collection, parameters: array<string, mixed>, score: EmbuScore|null} */
+    private function embuData(Event $event, TournamentMatch $tournamentMatch, EmbuPenaltyCatalog $penaltyCatalog, EmbuPenaltyState $penaltyState): array
+    {
+        $panelSize = $event->embuScoringPanelSize();
+        $tournamentMatch->load([
+            'embuJudgeScores' => fn ($query) => $query
+                ->where('tiebreak_round', 0)
+                ->whereBetween('judge_number', [1, $panelSize])
+                ->with('referee:id,name'),
+            'court.assignments' => fn ($query) => $query->where('staff_type', 'referee'),
             'court.refereeAttendances' => fn ($query) => $query
                 ->whereBelongsTo($event)
-                ->whereDate('attendance_date', now()->toDateString()),
-            'embuScores',
-            'embuJudgeScores.referee:id,name',
-            'randoriScore',
+                ->whereDate('attendance_date', now()->toDateString())
+                ->select(['event_court_id', 'referee_id']),
         ]);
-        $event->load([
-            'referees:id,name',
-            'clerks:id,name',
-            'fieldCoordinators:id,name',
+        $refereeAssignments = $tournamentMatch->court?->assignments->keyBy('role') ?? collect();
+        $refereeNames = $refereeAssignments->isEmpty() ? collect() : $event->referees()
+            ->whereKey($refereeAssignments->pluck('staff_id')->all())
+            ->pluck('referees.name', 'referees.id');
+        $activeRefereeIds = $tournamentMatch->court?->refereeAttendances->pluck('referee_id')->all() ?? [];
+        $embuScore = $tournamentMatch->embuScores()->first([
+            'id',
+            'tournament_match_id',
+            'judge_scores',
+            'time_penalty',
+            'violation_penalty',
+            'violation_penalties',
+            'is_disqualified',
+            'disqualification_reason',
+            'middle_score',
+            'final_score',
+            'duration_seconds',
+            'status',
+            'verified_at',
         ]);
-
-        $staffNames = [
-            'referee' => $event->referees->pluck('name', 'id'),
-            'clerk' => $event->clerks->pluck('name', 'id'),
-            'field_coordinator' => $event->fieldCoordinators->pluck('name', 'id'),
-        ];
-        $activeRefereeIds = $tournamentMatch->court?->refereeAttendances
-            ->pluck('referee_id')
-            ->all() ?? [];
-        $staff = $tournamentMatch->court?->assignments
-            ->map(fn (EventCourtAssignment $assignment): array => [
-                'id' => $assignment->id,
-                'type' => $assignment->staff_type,
-                'type_label' => match ($assignment->staff_type) {
-                    'referee' => 'Wasit / Juri',
-                    'clerk' => 'Panitera',
-                    'field_coordinator' => 'Koordinator Lapangan',
-                    default => Str::title(str_replace('_', ' ', $assignment->staff_type)),
-                },
-                'name' => $staffNames[$assignment->staff_type]?->get($assignment->staff_id, 'Perangkat tidak tersedia'),
-                'role' => $assignment->staff_type === 'referee'
-                    ? (RefereeCourtRole::tryFrom($assignment->role)?->label() ?? Str::title(str_replace('_', ' ', $assignment->role)))
-                    : Str::title(str_replace('_', ' ', $assignment->role)),
-                'is_active' => $assignment->staff_type !== 'referee'
-                    || in_array($assignment->staff_id, $activeRefereeIds, true),
-            ])->values() ?? collect();
-
         $judgeScores = $tournamentMatch->embuJudgeScores
             ->where('tiebreak_round', 0)
             ->keyBy('judge_number');
@@ -89,11 +114,9 @@ class PaniteraMatchController extends Controller
             $tournamentMatch,
             $judgeScores->get(RefereeCourtRole::Chief->judgeNumber()),
         );
-        $refereeAssignments = $tournamentMatch->court?->assignments
-            ->where('staff_type', 'referee')
-            ->keyBy('role') ?? collect();
         $judgeProgress = collect(RefereeCourtRole::cases())
-            ->map(function (RefereeCourtRole $role) use ($activeRefereeIds, $judgeScores, $refereeAssignments, $staffNames, $penaltyCatalog, $sharedPenaltyState, $tournamentMatch): array {
+            ->take($panelSize)
+            ->map(function (RefereeCourtRole $role) use ($activeRefereeIds, $judgeScores, $refereeAssignments, $refereeNames, $penaltyCatalog, $sharedPenaltyState, $tournamentMatch): array {
                 $assignment = $refereeAssignments->get($role->value);
                 $score = $judgeScores->get($role->judgeNumber());
 
@@ -102,7 +125,7 @@ class PaniteraMatchController extends Controller
                     'role' => $role->label(),
                     'referee_id' => $assignment?->staff_id,
                     'referee_name' => $assignment
-                        ? $staffNames['referee']->get($assignment->staff_id, 'Wasit tidak tersedia')
+                        ? $refereeNames->get($assignment->staff_id, 'Wasit tidak tersedia')
                         : 'Belum ditugaskan',
                     'is_active' => $assignment
                         ? in_array($assignment->staff_id, $activeRefereeIds, true)
@@ -123,23 +146,63 @@ class PaniteraMatchController extends Controller
             })
             ->values();
 
-        $embuParams = null;
-        if ($tournamentMatch->matchCategory?->type === 'embu') {
-            $finalScore = $tournamentMatch->embuScores->first()?->final_score !== null
-                ? (float) $tournamentMatch->embuScores->first()->final_score
-                : null;
-            $paramsCalc = app(EmbuScoreCalculator::class)->calculateTrimmingAndParameters($judgeProgress->toArray(), $finalScore);
-            $judgeProgress = collect($paramsCalc['judges']);
-            $embuParams = [
-                'trimmed_min_judge' => $paramsCalc['trimmed_min_judge'],
-                'trimmed_max_judge' => $paramsCalc['trimmed_max_judge'],
-                'middle_judge_numbers' => $paramsCalc['middle_judge_numbers'],
-                'middle_judges_label' => $paramsCalc['middle_judges_label'],
-                'param1_score' => $paramsCalc['param1_score'],
-                'param2_technique' => $paramsCalc['param2_technique'],
-                'param3_chief_total' => $paramsCalc['param3_chief_total'],
-                'param4_chief_technique' => $paramsCalc['param4_chief_technique'],
-            ];
+        $params = app(EmbuScoreCalculator::class)->calculateTrimmingAndParameters(
+            $judgeProgress->all(),
+            $embuScore?->final_score !== null ? (float) $embuScore->final_score : null,
+        );
+        $judges = collect($params['judges']);
+        unset($params['judges']);
+
+        return ['judges' => $judges, 'parameters' => $params, 'score' => $embuScore];
+    }
+
+    /** @return array<string, mixed> */
+    private function categorySummary(
+        Event $event,
+        TournamentMatch $tournamentMatch,
+        ?Collection $assignedCourtIds,
+        bool $coversCategory,
+        EmbuResultService $embuResults,
+    ): array {
+        $currentCategoryRemainingMatches = TournamentMatch::query()
+            ->whereBelongsTo($event)
+            ->where('event_match_category_id', $tournamentMatch->event_match_category_id)
+            ->where('is_bye', false)
+            ->where('id', '!=', $tournamentMatch->id)
+            ->where('status', '!=', 'completed')
+            ->when($assignedCourtIds !== null, fn ($query) => $query->whereIn('event_court_id', $assignedCourtIds))
+            ->count();
+
+        $pendingFinalistPools = $coversCategory && ! $event->isFestivalMode() && $tournamentMatch->matchCategory?->type === 'embu'
+            ? $embuResults->pendingFinalistPools($tournamentMatch->matchCategory)
+            : collect();
+        $currentPool = $tournamentMatch->pool ?: 'A';
+        $canSavePoolFinalists = false;
+        if ($tournamentMatch->phase === 'preliminary' && $pendingFinalistPools->contains($currentPool)) {
+            $poolRankings = $embuResults->preliminaryRankings($tournamentMatch->matchCategory)->get($currentPool, collect());
+            $poolTies = $embuResults->boundaryTies($tournamentMatch->matchCategory)->where('pool', $currentPool);
+            $canSavePoolFinalists = $poolRankings->isNotEmpty() && $poolTies->isEmpty()
+                && $poolRankings->every(fn (array $row): bool => data_get($row, 'score.status') === 'verified');
+        }
+
+        return [
+            'id' => $tournamentMatch->event_match_category_id,
+            'can_manage_category' => $coversCategory,
+            'name' => $tournamentMatch->matchCategory?->name,
+            'is_locked' => (bool) $tournamentMatch->matchCategory?->scoring_locked_at,
+            'locked_at' => $tournamentMatch->matchCategory?->scoring_locked_at?->translatedFormat('d M Y, H:i'),
+            'remaining_matches' => $currentCategoryRemainingMatches,
+            'pending_finalist_pools' => $pendingFinalistPools,
+            'can_save_pool_finalists' => $canSavePoolFinalists,
+            'is_last_match_in_category' => $coversCategory && $currentCategoryRemainingMatches === 0,
+        ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function nextMatchData(Event $event, TournamentMatch $tournamentMatch): ?array
+    {
+        if ($tournamentMatch->event_court_id === null) {
+            return null;
         }
 
         $nextMatch = TournamentMatch::query()
@@ -158,56 +221,25 @@ class PaniteraMatchController extends Controller
                         });
                 }),
             )
+            ->where(fn ($query) => $query->whereNull('metadata->placeholder')->orWhere('metadata->placeholder', false))
             ->with('matchCategory:id,name,type')
             ->orderByRaw('scheduled_start_at IS NULL')
             ->orderBy('scheduled_start_at')
             ->orderBy('match_sequence')
-            ->get()
-            ->first(fn (TournamentMatch $match): bool => ! ($match->metadata['placeholder'] ?? false));
+            ->orderBy('id')
+            ->first(['id', 'event_match_category_id', 'round_label', 'match_sequence', 'scheduled_start_at']);
 
-        $serverNow = now();
-        $isCategoryChange = $nextMatch && $nextMatch->event_match_category_id !== $tournamentMatch->event_match_category_id;
-        $currentCategoryRemainingMatches = TournamentMatch::query()
-            ->whereBelongsTo($event)
-            ->where('event_match_category_id', $tournamentMatch->event_match_category_id)
-            ->where('is_bye', false)
-            ->where('id', '!=', $tournamentMatch->id)
-            ->where('status', '!=', 'completed')
-            ->count();
-
-        return Inertia::render('Admin/Panitera/MatchDetail', [
-            'activeEvent' => $event->only(['id', 'name', 'city', 'venue', 'start_date', 'end_date', 'tts_announcer_enabled']),
-            'events' => $eventContext->accessibleEvents($request),
-            'match' => $this->matchData($event, $tournamentMatch, $randoriDrafts, $penaltyCatalog, $penaltyState, $participantDetails, $embuParams),
-            'staff' => $staff,
-            'judgeProgress' => $judgeProgress,
-            'embuTies' => $tournamentMatch->matchCategory?->type === 'embu'
-                ? app(EmbuResultService::class)->activeTies($tournamentMatch->matchCategory)->values()->all()
-                : [],
-            'nextMatch' => $nextMatch ? [
-                'id' => $nextMatch->id,
-                'category_id' => $nextMatch->event_match_category_id,
-                'category_name' => $nextMatch->matchCategory?->name,
-                'category_type' => $nextMatch->matchCategory?->type,
-                'round_label' => $nextMatch->round_label,
-                'sequence' => $nextMatch->match_sequence,
-                'scheduled_at' => $nextMatch->scheduled_start_at?->translatedFormat('d M Y, H:i'),
-                'is_category_change' => $isCategoryChange,
-                'previous_category_name' => $tournamentMatch->matchCategory?->name,
-            ] : null,
-            'categorySummary' => [
-                'id' => $tournamentMatch->event_match_category_id,
-                'name' => $tournamentMatch->matchCategory?->name,
-                'is_locked' => (bool) $tournamentMatch->matchCategory?->scoring_locked_at,
-                'locked_at' => $tournamentMatch->matchCategory?->scoring_locked_at?->translatedFormat('d M Y, H:i'),
-                'remaining_matches' => $currentCategoryRemainingMatches,
-                'is_last_match_in_category' => $currentCategoryRemainingMatches === 0,
-            ],
-            'canManage' => $eventContext->canManage($request, $event),
-            'serverNow' => $serverNow->toIso8601String(),
-            'serverNowMs' => $serverNow->getTimestampMs(),
-            'timerStateUrl' => route('admin.panitera.matches.timer', ['tournamentMatch' => $tournamentMatch, 'event_id' => $event->id]),
-        ]);
+        return $nextMatch ? [
+            'id' => $nextMatch->id,
+            'category_id' => $nextMatch->event_match_category_id,
+            'category_name' => $nextMatch->matchCategory?->name,
+            'category_type' => $nextMatch->matchCategory?->type,
+            'round_label' => $nextMatch->round_label,
+            'sequence' => $nextMatch->match_sequence,
+            'scheduled_at' => $nextMatch->scheduled_start_at?->translatedFormat('d M Y, H:i'),
+            'is_category_change' => $nextMatch->event_match_category_id !== $tournamentMatch->event_match_category_id,
+            'previous_category_name' => $tournamentMatch->matchCategory?->name,
+        ] : null;
     }
 
     /** @return array<string, mixed> */
@@ -217,22 +249,39 @@ class PaniteraMatchController extends Controller
         RandoriScoreDraftStore $randoriDrafts,
         EmbuPenaltyCatalog $penaltyCatalog,
         EmbuPenaltyState $penaltyState,
-        EmbuParticipantDetails $participantDetails,
-        ?array $embuParams = null,
+        array $embuData,
     ): array {
         $type = $match->matchCategory?->type;
-        $embuScore = $match->embuScores->first();
-        $randoriScore = $match->randoriScore;
-        $judgeScores = $match->embuJudgeScores->where('tiebreak_round', 0);
+        $embuScore = $embuData['score'];
+        $randoriScore = $type === 'randori'
+            ? $match->randoriScore()->first([
+                'id',
+                'tournament_match_id',
+                'aka_breakdown',
+                'shiro_breakdown',
+                'aka_total',
+                'shiro_total',
+                'winner_corner',
+                'status',
+                'locked_at',
+                'signatures',
+                'signature_names',
+                'notes',
+                'verified_at',
+            ])
+            : null;
+        $panelSize = $event->embuScoringPanelSize();
+        $requiredAspects = $type === 'embu' ? $match->embuScoringAspectCount() : 0;
+        $judgeScores = $type === 'embu' ? $match->embuJudgeScores : collect();
         $sharedPenaltyState = $penaltyState->resolve(
             $match,
             $judgeScores->firstWhere('judge_number', RefereeCourtRole::Chief->judgeNumber()),
         );
         $completedJudges = $judgeScores
-            ->filter(fn ($score): bool => $score->completed_items === 10)
+            ->filter(fn ($score): bool => $score->completed_items >= $requiredAspects)
             ->count();
         $signedJudges = $judgeScores
-            ->filter(fn ($score): bool => $score->completed_items === 10 && $score->signed_at !== null)
+            ->filter(fn ($score): bool => $score->completed_items >= $requiredAspects && $score->signed_at !== null)
             ->count();
         $isEmbuFinished = (bool) data_get($match->metadata, 'panitera.finished_at');
 
@@ -246,6 +295,7 @@ class PaniteraMatchController extends Controller
             'phase' => $match->phase,
             'round_label' => $match->round_label,
             'pool' => $match->pool,
+            'scoring_panel' => $match->scoringPanelKey(),
             'sequence' => $match->match_sequence,
             'court_id' => $match->event_court_id,
             'court' => $match->court?->name,
@@ -253,7 +303,6 @@ class PaniteraMatchController extends Controller
             'scheduled_at' => $match->scheduled_start_at?->translatedFormat('d M Y, H:i'),
             'scheduled_end_at' => $match->scheduled_end_at?->translatedFormat('H:i'),
             'participant_label' => $match->participant_label,
-            'participant' => $type === 'embu' ? $participantDetails->forMatch($event, $match) : null,
             'aka_label' => $match->red_label,
             'shiro_label' => $match->blue_label,
             'status' => $match->status,
@@ -273,7 +322,8 @@ class PaniteraMatchController extends Controller
             'embu_verification' => $type === 'embu' ? [
                 'completed_judges' => $completedJudges,
                 'signed_judges' => $signedJudges,
-                'required_judges' => 5,
+                'required_judges' => $panelSize,
+                'required_aspects' => $requiredAspects,
                 'minimum_judges' => 1,
                 'can_save' => $isEmbuFinished && $completedJudges >= 1 && $embuScore?->status !== 'verified',
                 'is_saved' => $embuScore?->status === 'verified',
@@ -324,7 +374,7 @@ class PaniteraMatchController extends Controller
                     'duration_seconds' => $embuScore->duration_seconds,
                     'status' => $embuScore->status,
                     'verified_at' => $embuScore->verified_at?->translatedFormat('d M Y, H:i'),
-                    'embu_parameters' => $embuParams,
+                    'embu_parameters' => $embuData['parameters'],
                 ] : null)
                 : ($randoriScore ? [
                     'aka_breakdown' => $randoriScore->aka_breakdown,
@@ -342,11 +392,6 @@ class PaniteraMatchController extends Controller
                     'decision_override' => data_get($match->metadata, 'result.decision_override'),
                     'win_method' => data_get($match->metadata, 'result.win_method'),
                 ] : null),
-            'var_review' => [
-                'cards_remaining' => app(VarReviewService::class)->calculateCardsRemaining($match),
-                'active_review' => ($activeReview = $match->activeVarReview) ? app(VarReviewService::class)->formatReview($activeReview) : null,
-                'recent_reviews' => $match->varReviews()->latest()->limit(5)->get()->map(fn ($r) => app(VarReviewService::class)->formatReview($r))->values()->all(),
-            ],
         ];
     }
 

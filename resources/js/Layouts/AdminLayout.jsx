@@ -5,6 +5,7 @@ import ContingentLayout from '@/Layouts/ContingentLayout';
 import RefereeLayout from '@/Layouts/RefereeLayout';
 import PanelSidebar from '@/Components/UI/Navigation/PanelSidebar';
 import EventSwitcherModal from '@/Components/Admin/EventSwitcherModal';
+import { eventDetailTabs, eventDetailTabProps } from '@/Pages/Admin/Master/Event/eventDetailTabs';
 
 const reportMenuItems = [
     { key: 'champions', title: 'Hasil Juara', subtitle: 'Susunan juara resmi per nomor pertandingan', icon: 'fa-trophy' },
@@ -57,7 +58,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
     const isScoring = url.startsWith('/admin/arbitrase/scoring');
     const isEvaluation = url.startsWith('/admin/arbitrase/evaluasi');
     const isPaniteraCourtCoordinator = currentPath === '/admin/panitera' || url.startsWith('/admin/panitera?') || (url.startsWith('/admin/panitera') && !url.includes('/scoring'));
-    const isCourtCoordinator = url.startsWith('/admin/koordinator-court') || url.startsWith('/admin/arbitrase/court-coordinator') || isPaniteraCourtCoordinator;
+    const isCourtCoordinator = url.startsWith('/admin/koordinator-court') || url.startsWith('/admin/arbitrase/court-coordinator');
     const isPaniteraDashboard = url.startsWith('/admin/panitera/scoring') && !url.includes('/embu-result') && !url.includes('/randori-result') && !url.includes('/champions');
     const isPaniteraEmbu = url.startsWith('/admin/panitera/scoring/embu-result');
     const isPaniteraRandori = url.startsWith('/admin/panitera/scoring/randori-result');
@@ -97,6 +98,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
     const isResponsibleTenant = tenant?.access_role === 'responsible';
     const requestedEventId = currentSearchParams.get('event_id');
     const currentEventId = tenant?.id
+        || (isEventDetail ? props.event?.id : null)
         || props.activeEvent?.id
         || props.registration?.event?.id
         || props.event?.id
@@ -129,20 +131,6 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
     );
 
     const currentTab = currentSearchParams.get('tab') || '';
-    const isDetailInfo = isEventDetail && (currentTab === 'info' || currentTab === '');
-    const isDetailDates = isEventDetail && currentTab === 'dates';
-    const isDetailFees = isEventDetail && currentTab === 'fees';
-    const isDetailRules = isEventDetail && currentTab === 'participant_rules';
-    const isDetailSync = isEventDetail && currentTab === 'sync';
-    const isDetailAgeCat = isEventDetail && currentTab === 'age_categories';
-    const isDetailMatches = isEventDetail && currentTab === 'matches';
-    const isDetailCourts = isEventDetail && currentTab === 'courts';
-    const isDetailRundown = isEventDetail && currentTab === 'rundown';
-    const isDetailReferees = isEventDetail && currentTab === 'referees';
-    const isDetailArbitration = isEventDetail && currentTab === 'arbitration';
-    const isDetailRoster = isEventDetail && currentTab === 'officials_roster';
-    const isDetailClerks = isEventDetail && currentTab === 'clerks';
-    const isDetailCoordinators = isEventDetail && currentTab === 'field_coordinators';
 
     const isTrainingMode = Boolean(
         tenant?.is_training_mode
@@ -159,7 +147,8 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
     const isPendaftaranActive = Boolean(isRegistration || isVerification || isWeighIn || isMatchGroups || isMatchCategoriesReport);
     const isPertandinganActive = Boolean(isDrawing || isSchedule || isMerge);
     const isWasitActive = Boolean(isReferee || isEventReferees || (url.startsWith('/admin/arbitrase') && !isPaniteraCourtCoordinator && !isCourtCoordinator));
-    const isScoringActive = Boolean(isPaniteraCourtCoordinator || isPaniteraDashboard || isPaniteraEmbu || isPaniteraRandori || isCourtCoordinator);
+    const isScoringActive = Boolean(isPaniteraCourtCoordinator || isPaniteraDashboard || isPaniteraEmbu || isPaniteraRandori);
+    const isKoordinatorCourtActive = Boolean(isCourtCoordinator);
     const isLaporanEventActive = Boolean(isPaniteraChampions || isReportHub || isMedals || isRecap);
     const isReportPage = Boolean(
         url.startsWith('/admin/laporan')
@@ -179,6 +168,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
         pertandingan: isPertandinganActive,
         wasit: isWasitActive,
         scoring: isScoringActive,
+        koordinatorCourt: isKoordinatorCourtActive,
         laporanEvent: isLaporanEventActive,
         informasiEvent: isInformasiEventActive,
 
@@ -194,6 +184,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
             if (isPertandinganActive) next.pertandingan = true;
             if (isWasitActive) next.wasit = true;
             if (isScoringActive) next.scoring = true;
+            if (isKoordinatorCourtActive) next.koordinatorCourt = true;
             if (isLaporanEventActive) next.laporanEvent = true;
             if (isInformasiEventActive) next.informasiEvent = true;
             if (isMasterGlobalActive) next.masterGlobal = true;
@@ -205,6 +196,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
         isPertandinganActive,
         isWasitActive,
         isScoringActive,
+        isKoordinatorCourtActive,
         isLaporanEventActive,
         isInformasiEventActive,
         isMasterGlobalActive,
@@ -376,9 +368,9 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
         },
         {
             id: 'court-coordinator',
-            title: 'Panel Koordinator Court',
+            title: 'Koordinator Lapangan / Court',
             subtitle: 'Generate susunan 5 wasit dan rotasi arena per court',
-            category: 'Koordinator Court',
+            category: 'Koordinator Lapangan / Court',
             icon: <i className="fa-solid fa-chalkboard-user text-[#d4a843]"></i>,
             onSelect: () => router.visit(withEventContext('/admin/koordinator-court')),
         },
@@ -923,7 +915,8 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
                                 )}
 
                                 {/* 4. Panitera & Kendali Meja */}
-                                <div className="border-t border-white/5 mt-1 pt-1">
+                                {!isCourtCoordinatorAccount && (
+                                    <div className="border-t border-white/5 mt-1 pt-1">
                                         <button
                                             type="button"
                                             onClick={() => toggleSection('scoring')}
@@ -951,7 +944,7 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
                                                     className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isPaniteraCourtCoordinator ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]' : 'text-white/65 hover:text-white hover:bg-white/5'}`}
                                                 >
                                                     <i className={`fa-solid fa-chalkboard-user w-4 text-[11px] ${isPaniteraCourtCoordinator ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Koordinator Court</span>
+                                                    <span>Kendali Court Panitera</span>
                                                 </Link>
                                                 <Link
                                                     href={withEventContext('/admin/panitera/scoring')}
@@ -974,18 +967,47 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
                                                     <i className={`fa-solid fa-hand-fist w-4 text-[11px] ${isPaniteraRandori ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
                                                     <span>Hasil Randori</span>
                                                 </Link>
-                                                {!isPaniteraAccount && (
-                                                    <Link
-                                                        href={withEventContext('/admin/koordinator-court')}
-                                                        className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isCourtCoordinator ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]' : 'text-white/65 hover:text-white hover:bg-white/5'}`}
-                                                    >
-                                                        <i className={`fa-solid fa-desktop w-4 text-[11px] ${isCourtCoordinator ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                        <span>Panel Koordinator Court</span>
-                                                    </Link>
-                                                )}
                                             </div>
                                         )}
                                     </div>
+                                )}
+
+                                {/* 5. Koordinator Lapangan / Court */}
+                                {!isPaniteraAccount && (
+                                    <div className="border-t border-white/5 mt-1 pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => toggleSection('koordinatorCourt')}
+                                            className={`w-full flex items-center justify-between px-6 py-2 text-[10px] uppercase font-bold tracking-wider transition-colors cursor-pointer ${isKoordinatorCourtActive
+                                                ? 'text-[#f0c060] bg-white/[0.04]'
+                                                : 'text-[#b5afa6]/70 hover:text-white hover:bg-white/5'
+                                                }`}
+                                        >
+                                            <span className="flex items-center gap-2">
+                                                <i className={`fa-solid fa-desktop text-[9px] ${isKoordinatorCourtActive ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
+                                                <span>Koordinator Lapangan / Court</span>
+                                            </span>
+                                            <span className="flex items-center gap-1.5">
+                                                {isKoordinatorCourtActive && (
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-[#e74c3c]" title="Menu aktif" />
+                                                )}
+                                                <i className={`fa-solid fa-chevron-right text-[8px] transition-transform ${openSections.koordinatorCourt ? 'rotate-90 text-[#d4a843]' : isKoordinatorCourtActive ? 'text-[#f0c060]' : 'text-white/40'
+                                                    }`}></i>
+                                            </span>
+                                        </button>
+                                        {openSections.koordinatorCourt && (
+                                            <div className="space-y-0.5 pl-2">
+                                                <Link
+                                                    href={withEventContext('/admin/koordinator-court')}
+                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isCourtCoordinator ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]' : 'text-white/65 hover:text-white hover:bg-white/5'}`}
+                                                >
+                                                    <i className={`fa-solid fa-desktop w-4 text-[11px] ${isCourtCoordinator ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
+                                                    <span>Panel Koordinator Court</span>
+                                                </Link>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
 
                                 {/* 5. Hasil & Laporan Event */}
                                 {!isPaniteraAccount && !isCourtCoordinatorAccount && (
@@ -1079,146 +1101,24 @@ export default function AdminLayout({ children, title = 'Admin Dashboard', auth 
                                         </button>
                                         {openSections.informasiEvent && (
                                             <div className="space-y-0.5 pl-2">
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=info')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailInfo
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-circle-info w-4 text-[11px] ${isDetailInfo ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Informasi & Lokasi</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=dates')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailDates
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-calendar-days w-4 text-[11px] ${isDetailDates ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Tanggal & Batas Waktu</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=fees')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailFees
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-money-bill-wave w-4 text-[11px] ${isDetailFees ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Biaya & Rekening Event</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=participant_rules')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailRules
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-user-shield w-4 text-[11px] ${isDetailRules ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Persyaratan Peserta</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=age_categories')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailAgeCat
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-users-line w-4 text-[11px] ${isDetailAgeCat ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Kelompok Umur</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=matches')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailMatches
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-award w-4 text-[11px] ${isDetailMatches ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Nomor Pertandingan & Kuota</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=courts')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailCourts
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-vector-square w-4 text-[11px] ${isDetailCourts ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Lapangan (Court) & VAR</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=rundown')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailRundown
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-clock-rotate-left w-4 text-[11px] ${isDetailRundown ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Sesi Acara & Rundown</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=clerks')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailClerks
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-clipboard-list w-4 text-[11px] ${isDetailClerks ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Panitera Meja</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=arbitration')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailArbitration
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-gavel w-4 text-[11px] ${isDetailArbitration ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Dewan Arbitrase</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=officials_roster')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailRoster
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-clipboard-user w-4 text-[11px] ${isDetailRoster ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Roster & Presensi Petugas</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=field_coordinators')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailCoordinators
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-people-group w-4 text-[11px] ${isDetailCoordinators ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Koordinator Lapangan</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=referees')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailReferees
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-scale-balanced w-4 text-[11px] ${isDetailReferees ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Wasit & Juri Ditugaskan</span>
-                                                </Link>
-                                                <Link
-                                                    href={withEventContext('/admin/master/event/detail?tab=sync')}
-                                                    className={`flex items-center gap-3 px-6 py-2 text-[12.5px] transition-colors ${isDetailSync
-                                                        ? 'bg-[#c0392b]/20 text-[#f0c060] font-medium border-l-3 border-[#e74c3c]'
-                                                        : 'text-white/65 hover:text-white hover:bg-white/5'
-                                                        }`}
-                                                >
-                                                    <i className={`fa-solid fa-cloud-arrow-up w-4 text-[11px] ${isDetailSync ? 'text-[#f0c060]' : 'text-[#d4a843]'}`}></i>
-                                                    <span>Ekspor & Impor (Sync)</span>
-                                                </Link>
+                                                {eventDetailTabs.map((tab) => {
+                                                    const active = isEventDetail && (props.activeTab || currentTab || 'info') === tab.id;
+                                                    const sameEvent = isEventDetail && currentEventId === props.event?.id;
+                                                    return (
+                                                        <Link key={tab.id}
+                                                            href={withEventContext(`/admin/master/event/detail?tab=${tab.id}`)}
+                                                            only={sameEvent ? eventDetailTabProps(tab.id) : undefined}
+                                                            preserveState={sameEvent}
+                                                            preserveScroll={sameEvent}
+                                                            aria-current={active ? 'page' : undefined}
+                                                            className={`flex items-center gap-3 px-6 py-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-amber-300 ${active
+                                                                ? 'border-l-3 border-[#e74c3c] bg-[#c0392b]/20 font-medium text-[#f0c060]'
+                                                                : 'text-white/65 hover:bg-white/5 hover:text-white'}`}>
+                                                            <i className={`fa-solid ${tab.icon} w-4 text-[11px] text-[#d4a843]`} aria-hidden="true" />
+                                                            <span>{tab.label}</span>
+                                                        </Link>
+                                                    );
+                                                })}
                                             </div>
                                         )}
                                     </div>

@@ -5,7 +5,7 @@ import TimerBellControls from './Partials/TimerBellControls';
 import useLiveTimer from './Partials/useLiveTimer';
 import useSynchronizedTimer from './Partials/useSynchronizedTimer';
 import useTimerBell from './Partials/useTimerBell';
-import { acceptTimerState, displayedTimerSeconds, timerVersion } from './Partials/timerSynchronization';
+import { displayedTimerSeconds, monitorMatchForTimer, timerVersion } from './Partials/timerSynchronization';
 import { formatTimer, monitorFocusPresentation, monitorModes } from './CourtMonitor/courtMonitorPresentation';
 
 const ArenaMode = lazy(() => import('./CourtMonitor/Arena'));
@@ -164,7 +164,7 @@ function VarReviewBanner({ match }) {
     );
 }
 
-export default function CourtMonitor({ activeEvent, court, mode = 'arena', monitor, stateUrl, timerStateUrl, backUrl, backLabel }) {
+export default function CourtMonitor({ activeEvent, court, mode = 'arena', monitor, stateUrl, timerStateUrl, pinnedMatchId, spectatorTimerChannel, backUrl, backLabel }) {
     const [snapshot, setSnapshot] = useState(monitor);
     const [snapshotError, setSnapshotError] = useState('');
     const [varKey, setVarKey] = useState(0);
@@ -252,20 +252,26 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
         }
     }, [stateUrl]);
 
-    const initialTimerState = useMemo(() => ({
-        event_id: activeEvent.id,
-        court_id: court.id,
-        match_id: monitor.active_match?.id ?? null,
-        match_status: monitor.active_match?.status,
-        call_status: monitor.active_match?.call_status,
-        timer: monitor.active_match?.timer,
-        server_now_ms: monitor.server_now_ms,
-    }), [activeEvent.id, court.id, monitor]);
+    const initialTimerState = useMemo(() => {
+        const match = monitor.active_match || monitor.last_result;
+        return {
+            event_id: activeEvent.id,
+            court_id: court.id,
+            match_id: match?.id ?? null,
+            match_status: match?.status,
+            call_status: match?.call_status,
+            timer: match?.timer,
+            server_now_ms: monitor.server_now_ms,
+        };
+    }, [activeEvent.id, court.id, monitor]);
 
+    const isPublicMonitor = Boolean(activeEvent.slug);
     const liveTimer = useLiveTimer({
         initialState: initialTimerState,
         stateUrl: timerStateUrl,
-        channelName: `event-court.${court.id}`,
+        channelName: isPublicMonitor ? spectatorTimerChannel : `event-court.${court.id}`,
+        publicChannel: isPublicMonitor,
+        pinnedMatchId,
         eventId: activeEvent.id,
         courtId: court.id,
         onChange: (next, previous) => {
@@ -279,27 +285,9 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
         },
     });
 
-    const { connected: realtimeConnected, httpConnected } = liveTimer;
-    const snapshotTimerState = snapshot.active_match ? {
-        event_id: activeEvent.id,
-        court_id: court.id,
-        match_id: snapshot.active_match.id,
-        match_status: snapshot.active_match.status,
-        call_status: snapshot.active_match.call_status,
-        timer: snapshot.active_match.timer,
-        server_now_ms: snapshot.server_now_ms,
-    } : null;
-    const selectedTimerState = liveTimer.state?.match_id === snapshotTimerState?.match_id
-        ? acceptTimerState(liveTimer.state, snapshotTimerState, { canonical: true })
-        : snapshotTimerState;
-    const activeMatch = snapshot.active_match ? {
-        ...snapshot.active_match,
-        ...(selectedTimerState ? {
-            status: selectedTimerState.match_status,
-            call_status: selectedTimerState.call_status,
-            timer: selectedTimerState.timer,
-        } : {}),
-    } : null;
+    const { connected: realtimeConnected, httpConnected, timerFresh } = liveTimer;
+    const displayMatch = monitorMatchForTimer(snapshot, liveTimer.state);
+    const activeMatch = displayMatch?.status === 'completed' && !pinnedMatchId ? null : displayMatch;
 
     useEffect(() => () => refreshController.current?.abort(), []);
 
@@ -335,7 +323,7 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
     }, [refreshSnapshot]);
 
     useEffect(() => {
-        if (!window.Echo) return undefined;
+        if (!window.Echo || isPublicMonitor) return undefined;
         const courtChannel = window.Echo.private(`event-court.${court.id}`);
         const events = ['.var.review.updated', '.embu.score.updated', '.score.updated', '.embu.judge-score.updated', '.embu.penalties.updated', '.randori.score-state.updated'];
         events.forEach((event) => courtChannel.listen(event, refreshSnapshot));
@@ -348,7 +336,7 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
             events.forEach((event) => courtChannel.stopListening(event, refreshSnapshot));
             events.filter((event) => event !== '.embu.score.updated').forEach((event) => matchChannel?.stopListening(event, refreshSnapshot));
         };
-    }, [court.id, activeMatch?.id, snapshot.active_match?.id, refreshSnapshot]);
+    }, [court.id, activeMatch?.id, snapshot.active_match?.id, refreshSnapshot, isPublicMonitor]);
 
     const updateCourtVar = async ({ enabled = isVarActive, url = varUrlInput.trim() || court?.var_url || null } = {}) => {
         const eventId = court?.event_id || activeEvent.id;
@@ -395,22 +383,21 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
 
     const timer = liveTimer.state?.timer;
     const elapsedMilliseconds = useSynchronizedTimer(timer, liveTimer.serverClock, liveTimer.state?.match_id);
-    const bell = useTimerBell({ timer, elapsedMilliseconds, matchId: liveTimer.state?.match_id, synchronized: liveTimer.synchronized });
+    const bell = useTimerBell({ timer, elapsedMilliseconds, matchId: liveTimer.state?.match_id, synchronized: liveTimer.synchronized && timerFresh });
     bellRef.current = bell;
 
-    const displayMatch = activeMatch || snapshot.last_result;
     const elapsedSeconds = Math.floor(elapsedMilliseconds / 1000);
     const isResultSaved = Boolean(displayMatch?.is_result_saved || displayMatch?.result?.is_saved || displayMatch?.result?.status === 'verified');
     const timerDirection = displayMatch?.timer?.direction || 'up';
     const timerDuration = Number(displayMatch?.timer?.duration_seconds) || 120;
-    const timerText = formatTimer(displayedTimerSeconds(displayMatch?.timer, elapsedMilliseconds));
-    const isExpired = timerDirection === 'down' && elapsedSeconds >= timerDuration;
+    const timerText = timerFresh ? formatTimer(displayedTimerSeconds(timer, elapsedMilliseconds)) : '—:—';
+    const isExpired = timerFresh && timerDirection === 'down' && elapsedSeconds >= timerDuration;
     const resultMatch = activeMatch?.result ? activeMatch : snapshot.last_result;
     const ActiveMode = modeComponents[mode] || MatchMode;
     const activeVarUrl = varUrlInput.trim() || court?.var_url || activeMatch?.var_stream_url || '';
     const monitorUrl = (targetMode) => `/admin/panitera/scoring/monitors/${court.id}?event_id=${encodeURIComponent(activeEvent.id)}&mode=${targetMode}`;
-    const synchronizationLabel = realtimeConnected ? 'Real-time aktif' : httpConnected ? 'Sinkronisasi cadangan' : 'Menghubungkan ulang';
-    const synchronizationClass = realtimeConnected
+    const synchronizationLabel = !timerFresh ? 'Timer belum terkonfirmasi' : realtimeConnected ? 'Real-time aktif' : httpConnected ? 'Sinkronisasi cadangan' : 'Menghubungkan ulang';
+    const synchronizationClass = realtimeConnected && timerFresh
         ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-300'
         : httpConnected
             ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200'
@@ -497,6 +484,11 @@ export default function CourtMonitor({ activeEvent, court, mode = 'arena', monit
                     />
                 )}
                 <VarReviewBanner match={activeMatch} />
+                {!timerFresh && (
+                    <p className="border-b border-amber-300 bg-amber-100 px-4 py-2 text-center text-sm font-semibold text-amber-950" role="status">
+                        Menunggu konfirmasi timer dari server.
+                    </p>
+                )}
                 <main className={`flex min-h-0 w-full flex-1 flex-col overflow-y-auto ${isFocusMode ? 'px-2 py-2 sm:px-3 lg:px-4 lg:py-3' : 'px-3 py-3 sm:px-4 lg:px-5 lg:py-4 2xl:px-6'}`}>
                     {snapshotError && (
                         <div className="mb-4 flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 sm:flex-row sm:items-center sm:justify-between" role="alert">

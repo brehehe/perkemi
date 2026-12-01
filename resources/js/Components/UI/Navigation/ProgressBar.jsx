@@ -36,6 +36,7 @@ export default function ProgressBar({
                     className={`${sizes[size] || sizes.md} ${variants[variant] || variants.primary} rounded-full transition-all duration-500 ease-out`}
                     style={{ width: `${percentage}%` }}
                     role="progressbar"
+                    aria-label={label || 'Kemajuan'}
                     aria-valuenow={percentage}
                     aria-valuemin={0}
                     aria-valuemax={100}

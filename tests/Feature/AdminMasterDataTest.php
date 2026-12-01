@@ -12,6 +12,32 @@ use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
 
+test('a master list can reload just its filtered pagination and applied filters', function (string $route, string $component, string $collection) {
+    $user = User::factory()->create();
+
+    $this->actingAs($user)
+        ->get(route("admin.master.{$route}.index", ['search' => 'unmatched phrase']))
+        ->assertInertia(fn (Assert $page) => $page
+            ->component("Admin/Master/{$component}/Index")
+            ->where('filters.search', 'unmatched phrase')
+            ->reloadOnly([$collection, 'filters'], fn (Assert $reload) => $reload
+                ->has("{$collection}.data", 0)
+                ->where('filters.search', 'unmatched phrase')
+                ->missing('stats')));
+})->with([
+    'kyu' => ['kyu', 'Kyu', 'kyus'],
+    'technique' => ['technique', 'Technique', 'techniques'],
+    'weight class' => ['weight-class', 'WeightClass', 'weightClasses'],
+    'payment method' => ['payment-method', 'PaymentMethod', 'paymentMethods'],
+    'referee' => ['referee', 'Referee', 'referees'],
+    'clerk' => ['clerk', 'Clerk', 'clerks'],
+    'field coordinator' => ['field-coordinator', 'FieldCoordinator', 'fieldCoordinators'],
+    'user' => ['user', 'User', 'users'],
+    'contingent' => ['contingent', 'Contingent', 'contingents'],
+    'athlete' => ['athlete', 'Athlete', 'athletes'],
+    'official' => ['official', 'Official', 'officials'],
+]);
+
 test('admin master contingent index can be rendered', function () {
     $user = User::factory()->create();
 

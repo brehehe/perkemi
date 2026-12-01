@@ -15,13 +15,30 @@ class ChampionResultService
 {
     public function __construct(private EmbuResultService $embuResults) {}
 
+    public function enableRequestCache(): self
+    {
+        $this->embuResults->enableRequestCache();
+
+        return $this;
+    }
+
+    public function withEmbuResults(EmbuResultService $embuResults): self
+    {
+        $this->embuResults = $embuResults;
+
+        return $this;
+    }
+
     /** @return array<string, mixed> */
     public function categoryData(Event $event, EventMatchCategory $category): array
     {
-        $category->loadMissing([
+        $relations = [
             'tournamentDrawing:id,event_id,event_match_category_id,status,bracket_type,participant_count,contingent_count',
-            'tournamentDrawing.matches.randoriScore',
-        ]);
+        ];
+        if ($category->type === 'randori') {
+            $relations[] = 'tournamentDrawing.matches.randoriScore';
+        }
+        $category->loadMissing($relations);
 
         $drawing = $category->tournamentDrawing;
         $participantCount = (int) ($drawing?->participant_count ?? 0);
@@ -55,10 +72,10 @@ class ChampionResultService
     /** @return array{ready: bool, message: string, champions: Collection<int, array<string, mixed>>} */
     public function generationData(EventMatchCategory $category): array
     {
-        $category->loadMissing([
-            'tournamentDrawing:id,event_id,event_match_category_id,status,bracket_type,participant_count,contingent_count',
-            'tournamentDrawing.matches.randoriScore',
-        ]);
+        $category->loadMissing('tournamentDrawing:id,event_id,event_match_category_id,status,bracket_type,participant_count,contingent_count');
+        if ($category->type === 'randori') {
+            $category->loadMissing('tournamentDrawing.matches.randoriScore');
+        }
 
         if (! $category->tournamentDrawing) {
             return $this->unavailableGeneration('Drawing pertandingan belum dibuat untuk nomor ini.');
@@ -388,9 +405,13 @@ class ChampionResultService
             $lowerFinal = $matches->firstWhere('round_label', 'Final Lower Bracket');
             $lowerRound = $matches->firstWhere('round_label', 'Lower Bracket · Babak 1');
 
-            $gf2Outcome = ($gf2 && $gf2->status === 'completed' && ! $gf2->is_bye && $gf2->winner_corner)
+            $gf2Outcome = ($gf2 && $gf2->status === 'completed' && ! $gf2->is_bye)
                 ? $this->randoriOutcome($gf2)
                 : null;
+            if (data_get($gf2?->metadata, 'gf2_status') === 'active' && ! $gf2Outcome) {
+                return $this->unavailableGeneration('Selesaikan Grand Final Ulang (GF2) sebelum menetapkan juara.');
+            }
+
             $grandFinalOutcome = $this->randoriOutcome($grandFinal);
             $lowerFinalOutcome = $this->randoriOutcome($lowerFinal);
             $lowerRoundOutcome = $this->randoriOutcome($lowerRound);
@@ -495,14 +516,17 @@ class ChampionResultService
     }
 
     /** @return Collection<int, array<string, mixed>> */
-    private function currentChampions(Event $event, EventMatchCategory $category): Collection
+    public function currentChampions(Event $event, EventMatchCategory $category): Collection
     {
-        $participants = $this->participants($category);
-
         $results = $this->resultQuery($event, $category)
             ->with('athlete:id,name')
             ->orderBy('rank')
             ->get();
+        if ($results->isEmpty()) {
+            return collect();
+        }
+
+        $participants = $this->participants($category);
         $hasFourthPlace = $results->contains(fn (TournamentResult $r): bool => $r->rank->value === 4);
 
         return $results

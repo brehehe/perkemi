@@ -39,11 +39,11 @@ class RegistrationWorkbookService
 
         if ($search) {
             $query->where(function ($q) use ($search) {
-                $q->where('registration_number', 'ilike', "%{$search}%")
+                $q->whereLike('registration_number', "%{$search}%")
                     ->orWhereHas('contingent', function ($cq) use ($search) {
-                        $cq->where('name', 'ilike', "%{$search}%")
-                            ->orWhere('city', 'ilike', "%{$search}%")
-                            ->orWhere('manager_name', 'ilike', "%{$search}%");
+                        $cq->whereLike('name', "%{$search}%")
+                            ->orWhereLike('city', "%{$search}%")
+                            ->orWhereLike('manager_name', "%{$search}%");
                     });
             });
         }
@@ -273,9 +273,9 @@ class RegistrationWorkbookService
 
         if ($search) {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('kyu_dan', 'ilike', "%{$search}%")
-                    ->orWhere('kenshi_number', 'ilike', "%{$search}%");
+                $q->whereLike('name', "%{$search}%")
+                    ->orWhereLike('kyu_dan', "%{$search}%")
+                    ->orWhereLike('kenshi_number', "%{$search}%");
             });
         }
 

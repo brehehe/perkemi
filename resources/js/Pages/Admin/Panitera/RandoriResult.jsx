@@ -1,3 +1,4 @@
+import Skeleton from '@/Components/UI/Feedback/Skeleton';
 import Badge from '@/Components/UI/Elements/Badge';
 import Button from '@/Components/UI/Elements/Button';
 import Combobox from '@/Components/UI/Forms/Combobox';
@@ -5,28 +6,18 @@ import AdminLayout from '@/Layouts/AdminLayout';
 import FlashMessage from './Partials/FlashMessage';
 import CourtMonitorLinks from './Partials/CourtMonitorLinks';
 import PaniteraHeader from './Partials/PaniteraHeader';
+import usePaniteraVisit from './Partials/usePaniteraVisit';
 import RandoriBracketTree from './Partials/RandoriBracketTree';
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { useMemo, useState, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
-// Status badge helper
 function getStatusBadge(match) {
-    if (match.is_bye) {
-        return <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200">BYE</span>;
-    }
-    if (match.score?.is_locked) {
-        return <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 border border-slate-200"><i className="fa-solid fa-lock text-[9px]" /> Selesai</span>;
-    }
-    if (match.score) {
-        return <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200"><i className="fa-solid fa-check text-[9px]" /> Selesai</span>;
-    }
-    if (match.status === 'in_progress') {
-        return <span className="inline-flex items-center gap-1 rounded-md bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 border border-purple-300 animate-pulse"><i className="fa-solid fa-stopwatch text-[9px]" /> Live</span>;
-    }
-    if (match.is_ready) {
-        return <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">Siap</span>;
-    }
-    return <span className="inline-flex items-center gap-1 rounded-md bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-500 border border-slate-200">Menunggu</span>;
+    if (match.is_bye) return <Badge variant="gold">BYE</Badge>;
+    if (match.score?.is_locked) return <Badge variant="gray">Hasil terkunci</Badge>;
+    if (match.score) return <Badge variant="green">Selesai</Badge>;
+    if (match.status === 'in_progress') return <Badge variant="purple">Berlangsung</Badge>;
+    if (match.is_ready) return <Badge variant="blue">Siap</Badge>;
+    return <Badge variant="gray">Menunggu</Badge>;
 }
 
 const isPlaceholder = (label) => {
@@ -40,24 +31,29 @@ const isPlaceholder = (label) => {
 
 export default function RandoriResult({
     activeEvent,
-    events = [],
     courts = [],
     categories = [],
     selectedCategory,
     categoryDetails,
     matches = [],
     championship = null,
-    canManage = false,
+    canManage: canManageEvent = false,
+    canViewCategoryResults = false,
 }) {
     const { flash = {}, errors = {} } = usePage().props;
-    const [viewMode, setViewMode] = useState('bracket'); // 'bracket' | 'list'
+    const { visit: visitCategory, pending: categoryPending, failed: categoryFailed } = usePaniteraVisit();
+    const [viewMode, setViewMode] = useState('bracket');
+    const lastRequestedCategory = useRef(null);
     const [generating, setGenerating] = useState(false);
 
     const category = categoryDetails || categories.find((item) => item.id === selectedCategory);
-    const isDoubleElim = category?.format === 'double_elimination';
+    const canOpenMatch = canManageEvent && canViewCategoryResults;
+    const canManage = canOpenMatch && !category?.is_locked;
+    const byeCount = matches.filter((match) => match.is_bye).length;
+    const completedCount = matches.filter((match) => !match.is_bye && match.score).length;
 
     const handleGenerateChampions = () => {
-        if (!selectedCategory) return;
+        if (!selectedCategory || !canManage || !championship?.generation_ready || generating || categoryPending) return;
         setGenerating(true);
         router.post(`/admin/panitera/scoring/champions/${selectedCategory}/generate`, {
             event_id: activeEvent.id,
@@ -77,28 +73,23 @@ export default function RandoriResult({
         }, {});
     }, [matches]);
 
-    const changeCategory = (value) => router.get('/admin/panitera/scoring/randori-result', {
-        event_id: activeEvent.id,
-        category: value,
-    }, { preserveState: false });
+    const changeCategory = (value) => {
+        if (!value || generating || (value === selectedCategory && !categoryFailed)) return;
+        lastRequestedCategory.current = value;
+        visitCategory('/admin/panitera/scoring/randori-result', {
+            event_id: activeEvent.id,
+            category: value,
+        }, { only: ['selectedCategory', 'categoryDetails', 'canViewCategoryResults', 'matches', 'championship'] });
+    };
 
     return (
         <AdminLayout title="Hasil & Bagan Randori">
             <Head title="Bagan Pertandingan Randori | Smart Perkemi" />
             <div className="space-y-5">
-                <PaniteraHeader
-                    title="Bagan Pertandingan Randori"
-                    description="Pantau bagan pohon gugur dan hasil pertandingan Randori secara langsung. Buka detail partai untuk menjalankan timer, input skor, dan pengesahan hasil."
-                    activeEvent={activeEvent}
-                    events={events}
-                    path="/admin/panitera/scoring/randori-result"
-                    icon="fa-sitemap"
-                />
+                <PaniteraHeader compact title="Hasil & Bagan Randori" activeEvent={activeEvent} />
                 <FlashMessage flash={flash} errors={errors} />
-                <CourtMonitorLinks activeEvent={activeEvent} courts={courts} />
 
-                {/* Filter and View Mode Switcher Header Card */}
-                <section className="rounded-2xl border border-[#e5ded4] bg-white p-4 sm:p-5 shadow-sm space-y-4">
+                <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-700 dark:bg-slate-900">
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                         <div className="flex-1 max-w-xl">
                             <Combobox
@@ -106,6 +97,7 @@ export default function RandoriResult({
                                 value={selectedCategory || ''}
                                 onChange={changeCategory}
                                 clearable={false}
+                                disabled={categoryPending || generating}
                                 options={categories.map((item) => ({
                                     value: item.id,
                                     label: item.name,
@@ -117,14 +109,15 @@ export default function RandoriResult({
 
                         {/* View Switcher: Bagan (Bracket) vs Daftar (List) */}
                         <div className="flex flex-wrap items-center gap-2">
-                            <div className="inline-flex rounded-xl border border-[#e5ded4] bg-[#f5f1eb] p-1">
+                            <div role="group" aria-label="Tampilan hasil Randori" className="inline-flex max-w-full flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
                                 <button
                                     type="button"
+                                    aria-pressed={viewMode === 'bracket'}
                                     onClick={() => setViewMode('bracket')}
-                                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                                    className={`inline-flex items-center gap-1.5 min-h-11 rounded-lg px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 ${
                                         viewMode === 'bracket'
-                                            ? 'bg-[#17120f] text-[#f0c060] shadow-xs'
-                                            : 'text-[#625b54] hover:text-[#17120f]'
+                                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                            : 'text-slate-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <i className="fa-solid fa-sitemap text-xs" />
@@ -132,11 +125,12 @@ export default function RandoriResult({
                                 </button>
                                 <button
                                     type="button"
+                                    aria-pressed={viewMode === 'list'}
                                     onClick={() => setViewMode('list')}
-                                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                                    className={`inline-flex items-center gap-1.5 min-h-11 rounded-lg px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 ${
                                         viewMode === 'list'
-                                            ? 'bg-[#17120f] text-[#f0c060] shadow-xs'
-                                            : 'text-[#625b54] hover:text-[#17120f]'
+                                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                                            : 'text-slate-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <i className="fa-solid fa-list-ul text-xs" />
@@ -146,36 +140,50 @@ export default function RandoriResult({
                         </div>
                     </div>
 
-                    {category && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#f0eae1] pt-3 text-xs">
+                    {!categoryPending && category && canViewCategoryResults && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs dark:border-slate-700">
                             <div className="flex flex-wrap items-center gap-2">
-                                <Badge variant="red">Randori</Badge>
+                                {category.is_locked && <Badge variant="gray">Nomor terkunci</Badge>}
                                 <Badge variant="blue">{category.format?.replaceAll('_', ' ').toUpperCase() || 'ELIMINASI'}</Badge>
                                 <Badge variant="gold">
-                                    {matches.filter((m) => m.score).length}/{matches.filter((m) => !m.is_bye).length} Selesai
+                                    {completedCount}/{matches.length - byeCount} Selesai
                                 </Badge>
-                                <span className="text-[#7a746e] text-[11px] ml-1">
-                                    Total {matches.length} Slot ({matches.filter((m) => m.is_bye).length} Lolos BYE)
+                                <span className="text-slate-600 dark:text-slate-300">
+                                    Total {matches.length} Slot ({byeCount} Lolos BYE)
                                 </span>
                             </div>
                         </div>
                     )}
                 </section>
 
-                {/* Banner Juara Resmi jika sudah dikonfirmasi */}
+                {categoryFailed && (
+                    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 p-3 text-sm text-rose-700 dark:border-rose-800 dark:text-rose-300">
+                        <p>Hasil nomor belum dapat dimuat.</p>
+                        <Button variant="outline" onClick={() => changeCategory(lastRequestedCategory.current)}>Coba Lagi</Button>
+                    </div>
+                )}
+                {categoryPending ? (
+                    <div role="status" aria-busy="true" aria-label="Memuat hasil pertandingan" className="space-y-3">
+                        <Skeleton className="h-5 w-36 motion-reduce:animate-none" />
+                        <div className={viewMode === 'bracket' ? 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3' : 'grid gap-3'}>
+                            {[0, 1, 2].map((slot) => <Skeleton key={slot} className="h-28 motion-reduce:animate-none" />)}
+                        </div>
+                    </div>
+                ) : (
+                    <>
                 {selectedCategory && championship?.is_confirmed && championship?.current_champions?.length > 0 && (
-                    <section className="rounded-2xl border border-amber-300/80 bg-gradient-to-r from-amber-50 via-yellow-50/50 to-white p-4 sm:p-5 shadow-xs space-y-3">
+                    <section className="rounded-2xl border border-amber-300/80 bg-amber-50 p-4 sm:p-5 space-y-3 dark:border-amber-800 dark:bg-amber-950/30">
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-amber-200/70 pb-3">
                             <div className="flex items-center gap-2.5">
                                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500 text-slate-950 font-black shadow-xs">
                                     <i className="fa-solid fa-trophy" />
                                 </span>
                                 <div>
-                                    <h3 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-2">
+                                    <h3 className="flex flex-wrap items-center gap-2 font-bold text-slate-900 dark:text-slate-100">
                                         Juara Resmi Telah Ditetapkan
                                         <Badge variant="green" size="xs">Resmi</Badge>
                                     </h3>
-                                    <p className="text-xs text-slate-600">
+                                    <p className="text-xs text-slate-600 dark:text-slate-300">
                                         Hasil medali dan juara telah tercatat secara sah untuk nomor {category?.name}.
                                     </p>
                                 </div>
@@ -196,7 +204,7 @@ export default function RandoriResult({
                                         className="border-amber-300 text-amber-900 hover:bg-amber-100"
                                         iconLeft={<i className="fa-solid fa-arrows-rotate" />}
                                     >
-                                        {generating ? 'Memproses...' : 'Generate Ulang Juara'}
+                                        {generating ? 'Memproses...' : 'Tetapkan Ulang Juara'}
                                     </Button>
                                 )}
                             </div>
@@ -244,7 +252,7 @@ export default function RandoriResult({
 
                 {/* Banner Siap Generate Juara jika belum dikonfirmasi */}
                 {selectedCategory && !championship?.is_confirmed && championship?.generation_ready && (
-                    <section className="rounded-2xl border-2 border-amber-400 bg-gradient-to-r from-amber-500/10 via-amber-400/20 to-amber-500/10 p-4 sm:p-5 shadow-sm space-y-3">
+                    <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:p-5 space-y-3 dark:border-amber-800 dark:bg-amber-950/30">
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                             <div className="flex items-start sm:items-center gap-3">
                                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500 text-slate-950 font-black text-lg shadow-sm">
@@ -252,9 +260,9 @@ export default function RandoriResult({
                                 </span>
                                 <div>
                                     <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2">
-                                        Seluruh Pertandingan Selesai — Siap Generate Hasil Juara!
+                                        Seluruh Pertandingan Selesai — Siap Tetapkan Juara!
                                     </h3>
-                                    <p className="text-xs text-slate-700 mt-0.5">
+                                    <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300">
                                         {championship.generation_message || 'Seluruh partai telah tuntas. Klik tombol di samping untuk otomatis menetapkan susunan juara.'}
                                     </p>
                                 </div>
@@ -268,7 +276,7 @@ export default function RandoriResult({
                                     className="shrink-0 shadow-sm font-black"
                                     iconLeft={<i className="fa-solid fa-crown" />}
                                 >
-                                    {generating ? 'Men-generate Juara...' : 'Generate Hasil Juara'}
+                                    {generating ? 'Memproses…' : 'Tetapkan Juara'}
                                 </Button>
                             )}
                         </div>
@@ -300,6 +308,10 @@ export default function RandoriResult({
                     </section>
                 )}
 
+                {canViewCategoryResults && !championship?.is_confirmed && !championship?.generation_ready && championship?.generation_message && (
+                    <p className="text-sm text-slate-600 dark:text-slate-300">{championship.generation_message}</p>
+                )}
+
                 {/* Main Content Area */}
                 {selectedCategory && matches.length > 0 ? (
                     viewMode === 'bracket' ? (
@@ -309,7 +321,7 @@ export default function RandoriResult({
                             activeEvent={activeEvent}
                             categoryName={category?.name}
                             categoryFormat={category?.format}
-                            canManage={canManage}
+                            canManage={canOpenMatch}
                         />
                     ) : (
                         /* ══════════════════════════════════════════════════════════
@@ -317,58 +329,60 @@ export default function RandoriResult({
                            ══════════════════════════════════════════════════════════ */
                         <div className="space-y-4">
                             {Object.entries(matchesByRound).map(([round, roundMatches]) => (
-                                <section key={round} className="overflow-hidden rounded-2xl border border-[#e5ded4] bg-white shadow-sm">
-                                    <div className="flex flex-col gap-3 border-b border-[#ede9e1] bg-[#fbfaf8] p-4 sm:flex-row sm:items-center sm:justify-between">
+                                <section key={round} className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                                    <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800 p-4 sm:flex-row sm:items-center sm:justify-between">
                                         <div>
-                                            <p className="text-[10px] font-bold uppercase tracking-wider text-[#9a6b20]">
+                                            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
                                                 Babak Pertandingan
                                             </p>
-                                            <h2 className="mt-0.5 font-bold text-base text-[#17120f]">{round}</h2>
+                                            <h2 className="mt-0.5 font-bold text-base text-slate-950 dark:text-slate-100">{round}</h2>
                                         </div>
                                         <Badge variant="gray" className="w-fit">{roundMatches.length} partai</Badge>
                                     </div>
-                                    <div className="divide-y divide-[#ede9e1]">
+                                    <div className="divide-y divide-slate-200 dark:divide-slate-700">
                                         {roundMatches.map((match) => (
-                                            <article key={match.id} className="p-4 hover:bg-[#fcfbf9] transition-colors">
+                                            <article key={match.id} className="p-4">
                                                 <div className="grid gap-4 lg:grid-cols-[120px_1fr_auto] lg:items-center">
                                                     <div>
-                                                        <p className="text-xs font-bold text-[#9a6b20]">Partai #{match.sequence}</p>
-                                                        <p className="mt-1 text-[11px] text-[#7a746e]">
+                                                        <p className="text-xs font-bold text-amber-800 dark:text-amber-300">Partai #{match.sequence}</p>
+                                                        <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
                                                             {match.scheduled_at || 'Jadwal menyusul'}
                                                             <br />
                                                             {match.court || 'Court —'}
                                                         </p>
                                                     </div>
                                                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch overflow-hidden rounded-xl border border-[#e5ded4]">
-                                                        <div className={`min-w-0 p-2.5 sm:p-3 ${match.score?.winner_corner === 'aka' ? 'bg-rose-100/70 font-bold' : 'bg-rose-50/40'}`}>
-                                                            <div className="flex items-center gap-1.5">
+                                                        <div className={`min-w-0 p-2.5 sm:p-3 ${match.score?.winner_corner === 'aka' ? 'bg-rose-100/70 font-bold dark:bg-rose-900/60' : 'bg-rose-50/40 dark:bg-rose-950/50'}`}>
+                                                            <div className="flex flex-wrap items-center gap-1.5">
                                                                 <span className="rounded px-1.5 py-0.5 text-[9px] font-black bg-rose-600 text-white">AKA</span>
-                                                                <span className="text-[10px] text-rose-700 font-bold uppercase">Sudut Merah</span>
+                                                                <span className="text-[10px] text-rose-700 dark:text-rose-200 font-bold uppercase">Sudut Merah</span>
+                                                                {match.score?.winner_corner === 'aka' && <Badge variant="green" size="sm">Menang</Badge>}
                                                             </div>
                                                             <p className="mt-1 break-words text-xs sm:text-sm font-semibold">{match.aka_label || '—'}</p>
                                                             {match.aka_contingent && !isPlaceholder(match.aka_label) && (
-                                                                <p className="mt-0.5 text-[11px] font-medium text-rose-800/80 leading-tight">{match.aka_contingent}</p>
+                                                                <p className="mt-0.5 text-[11px] font-medium text-rose-800/80 dark:text-rose-200 leading-tight">{match.aka_contingent}</p>
                                                             )}
-                                                            {match.score && <p className="mt-2 text-xl font-black text-rose-900">{match.score.aka_total}</p>}
+                                                            {match.score && <p className="mt-2 text-xl font-bold tabular-nums text-rose-900 dark:text-rose-200">{match.score.aka_total}</p>}
                                                         </div>
                                                         <div className="flex items-center border-x border-[#e5ded4] px-2 text-[10px] font-black text-[#9b9188] sm:px-3 sm:text-xs bg-[#faf8f5]">
                                                             VS
                                                         </div>
-                                                        <div className={`min-w-0 p-2.5 text-right sm:p-3 ${match.score?.winner_corner === 'shiro' ? 'bg-slate-200/70 font-bold' : 'bg-slate-50'}`}>
-                                                            <div className="flex items-center justify-end gap-1.5">
-                                                                <span className="text-[10px] text-slate-600 font-bold uppercase">Sudut Putih</span>
+                                                        <div className={`min-w-0 p-2.5 text-right sm:p-3 ${match.score?.winner_corner === 'shiro' ? 'bg-slate-200/70 font-bold dark:bg-slate-700' : 'bg-slate-50 dark:bg-slate-800'}`}>
+                                                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                                                <span className="text-[10px] text-slate-600 dark:text-slate-300 font-bold uppercase">Sudut Putih</span>
+                                                                {match.score?.winner_corner === 'shiro' && <Badge variant="green" size="sm">Menang</Badge>}
                                                                 <span className="rounded px-1.5 py-0.5 text-[9px] font-black bg-slate-700 text-white">SHIRO</span>
                                                             </div>
                                                             <p className="mt-1 break-words text-xs sm:text-sm font-semibold">{match.shiro_label || '—'}</p>
                                                             {match.shiro_contingent && !isPlaceholder(match.shiro_label) && (
-                                                                <p className="mt-0.5 text-[11px] font-medium text-slate-600 leading-tight">{match.shiro_contingent}</p>
+                                                                <p className="mt-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 leading-tight">{match.shiro_contingent}</p>
                                                             )}
-                                                            {match.score && <p className="mt-2 text-xl font-black text-slate-900">{match.score.shiro_total}</p>}
+                                                            {match.score && <p className="mt-2 text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">{match.score.shiro_total}</p>}
                                                         </div>
                                                     </div>
                                                     <div className="flex w-full flex-col items-stretch gap-2 lg:min-w-36 lg:w-auto">
                                                         {getStatusBadge(match)}
-                                                        {canManage && match.is_ready && !match.is_bye && (
+                                                        {canOpenMatch && match.is_ready && !match.is_bye && (
                                                             <Link
                                                                 href={`/admin/panitera/scoring/matches/${match.id}?event_id=${encodeURIComponent(activeEvent.id)}`}
                                                                 className={`inline-flex min-h-10 w-full items-center justify-center rounded-lg border px-3 text-xs font-bold transition-colors ${
@@ -377,7 +391,7 @@ export default function RandoriResult({
                                                                         : 'border-[#c0392b] bg-[#c0392b] text-white hover:bg-[#a82718]'
                                                                 }`}
                                                             >
-                                                                {match.score?.is_locked ? 'Lihat Hasil' : match.score ? 'Buka & Ubah' : 'Buka Partai'}
+                                                                {match.score?.is_locked || category?.is_locked ? 'Lihat Partai' : match.score ? 'Buka Hasil' : 'Buka Partai'}
                                                             </Link>
                                                         )}
                                                     </div>
@@ -390,13 +404,25 @@ export default function RandoriResult({
                         </div>
                     )
                 ) : (
-                    <div className="rounded-2xl border border-dashed border-[#d9d3c9] bg-white p-8 text-center text-sm text-[#7a746e] sm:p-12">
+                    <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 dark:border-slate-700 dark:bg-slate-900 text-center text-sm text-slate-600 dark:text-slate-300 sm:p-12">
                         <i className="fa-solid fa-diagram-project text-3xl text-amber-500/70 mb-3 block" />
-                        <h3 className="font-bold text-base text-[#17120f]">Belum Ada Bagan Randori</h3>
-                        <p className="mt-1 text-xs max-w-md mx-auto">
-                            Drawing pertandingan untuk kategori ini belum dibuat atau belum ada peserta.
+                        <h2 className="font-semibold text-slate-950 dark:text-slate-100">
+                            {selectedCategory && !canViewCategoryResults ? 'Akses rekap terbatas' : 'Belum ada bagan Randori'}
+                        </h2>
+                        <p className="mx-auto mt-1 max-w-md text-sm">
+                            {selectedCategory && !canViewCategoryResults
+                                ? 'Rekap nomor ini memerlukan akses ke seluruh court yang menangani nomor tersebut.'
+                                : 'Pilih nomor Randori yang sudah memiliki bagan dan partai.'}
                         </p>
                     </div>
+                )}
+                    </>
+                )}
+                {courts.length > 0 && (
+                    <details className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
+                        <summary className="cursor-pointer rounded-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4">Monitor court</summary>
+                        <div className="mt-3"><CourtMonitorLinks activeEvent={activeEvent} courts={courts} /></div>
+                    </details>
                 )}
             </div>
         </AdminLayout>

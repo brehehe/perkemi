@@ -2,7 +2,10 @@
 
 namespace App\Services\Panitera;
 
+use App\Enums\EventStatus;
 use App\Events\PaniteraMatchStateUpdated;
+use App\Models\Event;
+use App\Models\EventCourt;
 use App\Models\TournamentMatch;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -18,6 +21,7 @@ class PaniteraTimerState
         }
 
         $match->loadMissing('matchCategory:id,name,type');
+        $match->loadMissing('event:id,status,is_active');
         $serverNow = now();
 
         PaniteraMatchStateUpdated::dispatch(
@@ -30,7 +34,43 @@ class PaniteraTimerState
             timer: [...$this->timer($match), ...$timerOverrides],
             serverNow: $serverNow->toIso8601String(),
             serverNowMs: $serverNow->getTimestampMs(),
+            publishToSpectators: $match->event !== null && $this->isSpectatorEvent($match->event),
         );
+    }
+
+    public function isSpectatorEvent(Event $event): bool
+    {
+        return $event->is_active || ($event->status instanceof EventStatus && $event->status !== EventStatus::Draft);
+    }
+
+    public function courtMatch(Event $event, EventCourt $court, ?string $pinnedMatch = null): ?TournamentMatch
+    {
+        $query = TournamentMatch::query()
+            ->whereBelongsTo($event)
+            ->whereBelongsTo($court, 'court')
+            ->select([
+                'id', 'event_match_category_id', 'status', 'call_status', 'metadata',
+                'timer_status', 'timer_started_at', 'timer_started_at_ms',
+                'timer_elapsed_seconds', 'timer_elapsed_ms', 'timer_version',
+            ])
+            ->with('matchCategory:id,name,type');
+
+        if ($pinnedMatch && Str::isUuid($pinnedMatch)) {
+            $match = (clone $query)->find($pinnedMatch);
+            if ($match) {
+                return $match;
+            }
+        }
+
+        $query->where('is_bye', false);
+
+        return (clone $query)->whereIn('status', ['ready', 'in_progress'])
+            ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
+            ->orderByDesc('called_at')
+            ->orderBy('match_sequence')
+            ->orderBy('id')
+            ->first()
+            ?? $query->where('status', 'completed')->latest('updated_at')->orderByDesc('id')->first();
     }
 
     /** @return array<string, mixed> */

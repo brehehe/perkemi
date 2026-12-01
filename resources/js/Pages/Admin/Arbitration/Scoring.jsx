@@ -7,37 +7,47 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 const scoreChoices = [0, 7, 8, 9, 10];
 
-const criteriaGroups = [
-    {
-        id: 'technique',
-        title: 'I. Penguasaan Teknik',
-        subtitle: 'GOHO & JUHO · Maksimal 60 poin',
-        items: [
-            ['goho_attack', 'GOHO 1', 'Serangan (Kougeki)'],
-            ['goho_defense', 'GOHO 2', 'Bertahan (Bougyo)'],
-            ['goho_counter', 'GOHO 3', 'Serangan balasan & 5 unsur serangan'],
-            ['juho_escape', 'JUHO 1', 'Shuha & Nukiwaza'],
-            ['juho_lock_throw', 'JUHO 2', 'Gyakuwaza & Nagewaza'],
-            ['juho_ground', 'JUHO 3', 'Katamewaza'],
-        ],
-    },
-    {
-        id: 'expression',
-        title: 'II. Penghayatan / Ekspresi',
-        subtitle: 'EKSPRESI · Maksimal 40 poin',
-        items: [
-            ['expression_sequence', 'EKSPRESI 1', 'Rangkaian, irama, dan harmoni'],
-            ['expression_stance', 'EKSPRESI 2', 'Tai Gamae, kuda-kuda, dan keindahan gerak'],
-            ['expression_spirit', 'EKSPRESI 3', 'Semangat dan disiplin'],
-            ['expression_breath_zanshin', 'EKSPRESI 4', 'Nafas, pandangan mata, dan Zanshin'],
-        ],
-    },
+const defaultTechniqueItems = [
+    ['goho_attack', 'GOHO 1', 'Serangan (Kougeki)'],
+    ['goho_defense', 'GOHO 2', 'Bertahan (Bougyo)'],
+    ['goho_counter', 'GOHO 3', 'Serangan balasan & 5 unsur serangan'],
+    ['juho_escape', 'JUHO 1', 'Shuha & Nukiwaza'],
+    ['juho_lock_throw', 'JUHO 2', 'Gyakuwaza & Nagewaza'],
+    ['juho_ground', 'JUHO 3', 'Katamewaza'],
 ];
 
-const allCriteria = criteriaGroups.flatMap((group) => group.items);
+const expressionItems = [
+    ['expression_sequence', 'EKSPRESI 1', 'Rangkaian, irama, dan harmoni'],
+    ['expression_stance', 'EKSPRESI 2', 'Tai Gamae, kuda-kuda, dan keindahan gerak'],
+    ['expression_spirit', 'EKSPRESI 3', 'Semangat dan disiplin'],
+    ['expression_breath_zanshin', 'EKSPRESI 4', 'Nafas, pandangan mata, dan Zanshin'],
+];
 
-function initialAspectScores(savedScores = {}) {
-    return Object.fromEntries(allCriteria.map(([key]) => [key, savedScores?.[key] ?? null]));
+function getCriteriaGroups(compositionCount = 6) {
+    const count = Number(compositionCount) || 6;
+    const activeTechniques = defaultTechniqueItems.slice(0, count);
+
+    return [
+        {
+            id: 'technique',
+            title: count < 6 ? `I. Penguasaan Teknik (${count} Komposisi)` : 'I. Penguasaan Teknik',
+            subtitle: `GOHO & JUHO · Maksimal ${count * 10} poin`,
+            items: activeTechniques,
+        },
+        {
+            id: 'expression',
+            title: 'II. Penghayatan / Ekspresi',
+            subtitle: 'EKSPRESI · Maksimal 40 poin',
+            items: expressionItems,
+        },
+    ];
+}
+
+const defaultCriteriaGroups = getCriteriaGroups(6);
+const allCriteria = defaultCriteriaGroups.flatMap((group) => group.items);
+
+function initialAspectScores(savedScores = {}, criteriaList = allCriteria) {
+    return Object.fromEntries(criteriaList.map(([key]) => [key, savedScores?.[key] ?? null]));
 }
 
 function initialViolationPenalties(options = [], savedPenalties = {}) {
@@ -290,8 +300,11 @@ function ParticipantDetails({ participant }) {
 
 function EmbuScoreForm({ activeEvent, session, onBusyChange }) {
     const match = session.active_match;
+    const compositionCount = Number(match?.embu_composition_count) || 6;
+    const criteriaGroups = useMemo(() => getCriteriaGroups(compositionCount), [compositionCount]);
+    const allCriteria = useMemo(() => criteriaGroups.flatMap((group) => group.items), [criteriaGroups]);
     const saveTimer = useRef(null);
-    const [scores, setScores] = useState(() => initialAspectScores(session.score?.aspect_scores));
+    const [scores, setScores] = useState(() => initialAspectScores(session.score?.aspect_scores, allCriteria));
     const [penalties, setPenalties] = useState(() => initialViolationPenalties(
         match.penalty_options,
         session.score?.violation_penalties || session.penalty_state?.values,
@@ -440,6 +453,16 @@ function EmbuScoreForm({ activeEvent, session, onBusyChange }) {
                         <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="rounded-full bg-blue-500/15 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-blue-200">Embu</span>
+                                {compositionCount < 6 && (
+                                    <span className="rounded-full bg-amber-400/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-300 border border-amber-400/30">
+                                        {compositionCount} Komposisi Teknik
+                                    </span>
+                                )}
+                                {match.pool && (
+                                    <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 border border-emerald-500/30">
+                                        {match.pool}
+                                    </span>
+                                )}
                                 <span className="rounded-full bg-[#d4a843]/15 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-[#f2cd73]">Juri {session.judge_number} · {session.role}</span>
                             </div>
                             <h2 className="mt-3 break-words text-xl font-black sm:text-2xl">{match.category_name}</h2>

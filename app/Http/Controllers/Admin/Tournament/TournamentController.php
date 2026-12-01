@@ -9,12 +9,12 @@ use App\Http\Requests\Admin\Tournament\StoreEventMatchCategoryMergeRequest;
 use App\Http\Requests\Admin\Tournament\UpdateTournamentScheduleRequest;
 use App\Models\Event;
 use App\Models\EventMatchCategory;
-use App\Models\TournamentDrawing;
 use App\Models\TournamentMatch;
 use App\Models\TournamentMatchVarReview;
 use App\Models\TournamentResult;
 use App\Services\Tournament\TournamentDrawingPdfService;
 use App\Services\Tournament\TournamentDrawingViewService;
+use App\Services\Tournament\TournamentMergeViewService;
 use App\Services\Tournament\TournamentScheduleViewService;
 use App\Services\TournamentDrawingGenerator;
 use App\Services\TournamentScheduleGenerator;
@@ -95,12 +95,22 @@ class TournamentController extends Controller
         $activeEvent = $this->eventForRequest($request);
         $canManageSchedule = $activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent);
 
-        return Inertia::render('Admin/Tournament/Schedule', $viewService->buildViewData(
+        $viewData = $viewService->buildViewData(
             $request,
             $activeEvent,
             $this->accessibleEvents($request),
             $canManageSchedule
-        ));
+        );
+
+        $viewData['scheduleBoard'] = $activeEvent instanceof Event
+            ? Inertia::defer(
+                fn (): array => $viewService->buildBoardData($activeEvent),
+                group: 'schedule-board',
+                rescue: true,
+            )
+            : $viewService->emptyBoardData();
+
+        return Inertia::render('Admin/Tournament/Schedule', $viewData);
     }
 
     public function exportSchedule(Request $request, TournamentScheduleWorkbook $workbook): HttpResponse
@@ -213,6 +223,8 @@ class TournamentController extends Controller
         $activeEvent = $this->eventForRequest($request);
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
 
+        $this->ensureDrawingEditable($activeEvent, 'schedule');
+
         $duration = $request->input('match_duration_minutes');
         if ($duration !== null) {
             $duration = max(1, min(120, (int) $duration));
@@ -234,7 +246,13 @@ class TournamentController extends Controller
             ->count();
         $ishomaNote = $ishomaCount > 0 ? " dengan {$ishomaCount} sesi jeda ISHOMA terproteksi" : '';
 
-        return back()->with('success', "Jadwal pertandingan berhasil disusun otomatis ({$scheduledCount} partai teralokasi ke court & sesi{$ishomaNote}).");
+        $unscheduledCount = $activeEvent->tournamentMatches()
+            ->where('is_bye', false)
+            ->whereNull('scheduled_start_at')
+            ->count();
+        $capacityNote = $unscheduledCount > 0 ? " {$unscheduledCount} partai masih belum terjadwal." : '';
+
+        return back()->with('success', "Jadwal pertandingan berhasil disusun otomatis ({$scheduledCount} partai teralokasi ke court & sesi{$ishomaNote}).{$capacityNote}");
     }
 
     public function scheduleReport(Request $request, TournamentDrawingViewService $service): HttpResponse
@@ -317,8 +335,13 @@ class TournamentController extends Controller
 
     public function generate(Request $request, TournamentDrawingGenerator $generator): RedirectResponse
     {
+        @set_time_limit(300);
+        @ini_set('max_execution_time', '300');
+
         $activeEvent = $this->eventForRequest($request);
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
+
+        $this->ensureDrawingEditable($activeEvent);
 
         $duration = $request->input('match_duration_minutes');
         if ($duration !== null) {
@@ -351,11 +374,7 @@ class TournamentController extends Controller
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
         abort_unless($matchCategory->event_id === $activeEvent->id && $matchCategory->is_active, 404);
 
-        if ($matchCategory->tournamentDrawing()->where('status', 'published')->exists()) {
-            throw ValidationException::withMessages([
-                'drawing' => 'Bagan sudah dipublikasikan. Buka kunci/reset terlebih dahulu sebelum melakukan drawing ulang.',
-            ]);
-        }
+        $this->ensureDrawingEditable($activeEvent);
 
         if ($request->filled('bracket_type')) {
             $matchCategory->update(['preferred_bracket_type' => $request->input('bracket_type')]);
@@ -372,6 +391,8 @@ class TournamentController extends Controller
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
         abort_unless($matchCategory->event_id === $activeEvent->id && $matchCategory->is_active, 404);
 
+        $this->ensureDrawingEditable($activeEvent);
+
         $validated = $request->validate([
             'bracket_type' => ['required', 'string', 'in:single_elimination,double_elimination,round_robin'],
         ]);
@@ -379,7 +400,7 @@ class TournamentController extends Controller
         $matchCategory->update(['preferred_bracket_type' => $validated['bracket_type']]);
 
         $drawing = $matchCategory->tournamentDrawing;
-        if ($drawing && $drawing->status !== 'published') {
+        if ($drawing) {
             $generator->generate($activeEvent, $matchCategory);
         }
 
@@ -438,12 +459,6 @@ class TournamentController extends Controller
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
         abort_unless($tournamentMatch->event_id === $activeEvent->id, 404);
 
-        if ($tournamentMatch->status === 'completed') {
-            throw ValidationException::withMessages([
-                'schedule' => 'Partai yang sudah selesai dipertandingkan tidak dapat diubah jadwalnya demi integritas rekam hasil.',
-            ]);
-        }
-
         $validated = $request->validated();
         $updater->update($activeEvent, $tournamentMatch, $validated);
 
@@ -474,18 +489,22 @@ class TournamentController extends Controller
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
         abort_unless($tournamentMatch->event_id === $activeEvent->id, 404);
 
-        if ($tournamentMatch->status === 'completed') {
-            throw ValidationException::withMessages([
-                'schedule' => 'Partai yang sudah selesai dipertandingkan tidak dapat dilepas dari jadwal demi integritas rekam hasil.',
-            ]);
-        }
+        DB::transaction(function () use ($activeEvent, $tournamentMatch): void {
+            $match = $activeEvent->tournamentMatches()->lockForUpdate()->findOrFail($tournamentMatch->id);
 
-        $tournamentMatch->update([
-            'scheduled_start_at' => null,
-            'scheduled_end_at' => null,
-            'event_court_id' => null,
-            'rundown_id' => null,
-        ]);
+            if ($match->isScheduleLocked() || $match->is_bye) {
+                throw ValidationException::withMessages([
+                    'schedule' => 'Partai BYE, sedang berlangsung, atau sudah selesai tidak dapat dilepas dari jadwal.',
+                ]);
+            }
+
+            $match->update([
+                'scheduled_start_at' => null,
+                'scheduled_end_at' => null,
+                'event_court_id' => null,
+                'rundown_id' => null,
+            ]);
+        });
 
         return back()->with('success', "Partai #{$tournamentMatch->match_sequence} ({$tournamentMatch->round_label}) berhasil dilepas dari jadwal dan dikembalikan ke antrean.");
     }
@@ -594,134 +613,84 @@ class TournamentController extends Controller
     /**
      * Display merge tournament category tool.
      */
-    public function merge(Request $request, TournamentDrawingGenerator $generator): Response
+    public function merge(Request $request, TournamentMergeViewService $viewService): Response
     {
         $activeEvent = $this->eventForRequest($request);
-
-        $matchCategories = $activeEvent instanceof Event
-            ? $activeEvent->matchCategories()
-                ->with([
-                    'mergedInto:id,name',
-                    'mergedSources:id,name,merged_into_id',
-                    'mergedSources.athleteEntries.athlete:id,contingent_id',
-                    'athleteEntries.athlete:id,contingent_id',
-                ])
-                ->orderBy('order')->get()
-            : collect();
-        $minimumQuota = max(1, (int) ($activeEvent?->minimum_entries_per_category ?? 3));
-        $minimumContingents = max(1, (int) ($activeEvent?->minimum_contingents_per_category ?? 3));
-
-        $categories = $matchCategories->map(function (EventMatchCategory $matchCategory) use ($activeEvent, $generator, $matchCategories, $minimumQuota, $minimumContingents) {
-            $participants = $activeEvent instanceof Event
-                ? $generator->participantsFor($activeEvent, $matchCategory)
-                : collect();
-            $participantsCount = $participants->count();
-            $contingentsCount = $participants->pluck('contingent_id')->filter()->unique()->count();
-            $isMerged = $matchCategory->merged_into_id !== null;
-            $isUnderQuota = ! $isMerged
-                && $matchCategory->is_active
-                && ($participantsCount < $minimumQuota || $contingentsCount < $minimumContingents);
-
-            return [
-                'id' => $matchCategory->id,
-                'name' => $matchCategory->name,
-                'type' => ucfirst($matchCategory->type),
-                'type_key' => $matchCategory->type,
-                'participants_count' => $participantsCount,
-                'contingents_count' => $contingentsCount,
-                'participant_label' => $matchCategory->type === 'embu' ? 'Tim' : 'Atlet',
-                'is_combined' => $matchCategory->is_combined,
-                'min_quota' => $minimumQuota,
-                'min_contingents' => $minimumContingents,
-                'reason' => $isUnderQuota
-                    ? "Membutuhkan minimal {$minimumQuota} peserta/tim dari {$minimumContingents} kontingen."
-                    : null,
-                'status' => $isMerged ? 'merged' : ($isUnderQuota ? 'under_quota' : 'eligible'),
-                'merged_into' => $matchCategory->mergedInto?->only(['id', 'name']),
-                'merged_sources' => $matchCategory->mergedSources->map(function (EventMatchCategory $source) use ($activeEvent, $generator) {
-                    $sourceParticipants = $generator->participantsFor($activeEvent, $source);
-
-                    return [
-                        'id' => $source->id,
-                        'name' => $source->name,
-                        'participants_count' => $sourceParticipants->count(),
-                        'contingents_count' => $sourceParticipants->pluck('contingent_id')->filter()->unique()->count(),
-                    ];
-                })->values(),
-                'merge_targets' => $isUnderQuota
-                    ? $matchCategories
-                        ->filter(fn (EventMatchCategory $target) => $target->is_active
-                            && $target->merged_into_id === null
-                            && $target->id !== $matchCategory->id
-                            && $target->type === $matchCategory->type
-                            && $target->gender === $matchCategory->gender)
-                        ->map(fn (EventMatchCategory $target) => ['id' => $target->id, 'name' => $target->name])
-                        ->values()
-                    : [],
-            ];
-        })->values();
 
         return Inertia::render('Admin/Tournament/Merge', [
             'activeEvent' => $activeEvent?->only(['id', 'name', 'venue', 'city', 'start_date', 'end_date', 'status', 'is_active']),
             'events' => $this->accessibleEvents($request),
-            'categories' => $categories,
             'canManageMerge' => $this->canManageTournament($request, $activeEvent),
-            'drawingUrl' => '/admin/pertandingan/drawing?event_id='.$activeEvent?->id,
+            'drawingUrl' => $activeEvent instanceof Event
+                ? '/admin/pertandingan/drawing?event_id='.$activeEvent->id
+                : null,
+            'mergeBoard' => $activeEvent instanceof Event
+                ? Inertia::defer(
+                    fn (): array => $viewService->buildBoardData($activeEvent),
+                    group: 'merge-board',
+                    rescue: true,
+                )
+                : $viewService->emptyBoardData(),
         ]);
     }
 
     /**
      * Create one new combined category from several under-quota categories.
      */
-    public function storeCombinedMerge(StoreCombinedEventMatchCategoryMergeRequest $request, TournamentDrawingGenerator $generator): RedirectResponse
+    public function storeCombinedMerge(StoreCombinedEventMatchCategoryMergeRequest $request, TournamentMergeViewService $viewService): RedirectResponse
     {
         $activeEvent = $this->eventForRequest($request);
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
 
         $sourceIds = $request->validated('source_category_ids');
-        $sources = $activeEvent->matchCategories()
-            ->whereIn('id', $sourceIds)
-            ->where('is_active', true)
-            ->whereNull('merged_into_id')
-            ->with('athleteEntries.athlete:id,contingent_id')
-            ->get();
-
-        if ($sources->count() !== count($sourceIds)) {
-            throw ValidationException::withMessages([
-                'source_category_ids' => 'Salah satu nomor pertandingan tidak tersedia atau sudah pernah digabung.',
-            ]);
-        }
-
-        if ($sources->pluck('type')->unique()->count() !== 1) {
-            throw ValidationException::withMessages([
-                'source_category_ids' => 'Semua nomor yang digabung harus memiliki jenis pertandingan yang sama.',
-            ]);
-        }
-
-        $minimumEntries = max(1, (int) $activeEvent->minimum_entries_per_category);
-        $minimumContingents = max(1, (int) $activeEvent->minimum_contingents_per_category);
-        $hasEligibleSource = $sources->contains(function (EventMatchCategory $source) use ($activeEvent, $generator, $minimumEntries, $minimumContingents): bool {
-            $participants = $generator->participantsFor($activeEvent, $source);
-
-            return $participants->count() >= $minimumEntries
-                && $participants->pluck('contingent_id')->filter()->unique()->count() >= $minimumContingents;
-        });
-
-        if ($hasEligibleSource) {
-            throw ValidationException::withMessages([
-                'source_category_ids' => 'Merge hanya dapat memakai nomor yang belum memenuhi ambang peserta atau kontingen event.',
-            ]);
-        }
-
         $combinedName = trim($request->validated('combined_name'));
-        if ($activeEvent->matchCategories()->whereRaw('LOWER(name) = ?', [mb_strtolower($combinedName)])->exists()) {
-            throw ValidationException::withMessages([
-                'combined_name' => 'Nama nomor pertandingan ini sudah digunakan pada event.',
-            ]);
-        }
 
-        DB::transaction(function () use ($activeEvent, $sources, $combinedName): void {
-            $sameAgeCategory = $sources->pluck('age_category_id')->filter()->unique();
+        DB::transaction(function () use ($activeEvent, $sourceIds, $combinedName, $viewService): void {
+            $this->lockMergeEvent($activeEvent);
+            $sources = $activeEvent->matchCategories()
+                ->whereIn('id', $sourceIds)
+                ->where('is_active', true)
+                ->whereNull('merged_into_id')
+                ->get();
+
+            if ($sources->count() !== count($sourceIds)) {
+                throw ValidationException::withMessages([
+                    'source_category_ids' => 'Salah satu nomor pertandingan tidak tersedia atau sudah pernah digabung.',
+                ]);
+            }
+
+            $this->ensureMergeSourcesAreLeaves($activeEvent, $sourceIds);
+
+            if ($sources->pluck('type')->unique()->count() !== 1) {
+                throw ValidationException::withMessages([
+                    'source_category_ids' => 'Semua nomor yang digabung harus memiliki jenis pertandingan yang sama.',
+                ]);
+            }
+
+            $minimumEntries = max(1, (int) $activeEvent->minimum_entries_per_category);
+            $minimumContingents = max(1, (int) $activeEvent->minimum_contingents_per_category);
+            $participantCounts = $viewService->participantCounts($activeEvent, false, $sources->modelKeys());
+            $hasEligibleSource = $sources->contains(function (EventMatchCategory $source) use ($participantCounts, $minimumEntries, $minimumContingents): bool {
+                $counts = $participantCounts->get($source->id, ['participants' => 0, 'contingents' => 0]);
+
+                return $counts['participants'] >= $minimumEntries
+                    && $counts['contingents'] >= $minimumContingents;
+            });
+
+            if ($hasEligibleSource) {
+                throw ValidationException::withMessages([
+                    'source_category_ids' => 'Merge hanya dapat memakai nomor yang belum memenuhi ambang peserta atau kontingen event.',
+                ]);
+            }
+
+            if ($activeEvent->matchCategories()->whereRaw('LOWER(name) = ?', [mb_strtolower($combinedName)])->exists()) {
+                throw ValidationException::withMessages([
+                    'combined_name' => 'Nama nomor pertandingan ini sudah digunakan pada event.',
+                ]);
+            }
+
+            $this->discardMergeDrafts($activeEvent, $sourceIds, $viewService);
+            $sameAgeCategory = $sources->pluck('age_category_id')->unique();
             $combined = EventMatchCategory::create([
                 'event_id' => $activeEvent->id,
                 'age_category_id' => $sameAgeCategory->count() === 1 ? $sameAgeCategory->first() : null,
@@ -742,45 +711,49 @@ class TournamentController extends Controller
                 'is_active' => false,
             ]);
 
-            $activeEvent->tournamentDrawings()->whereIn('event_match_category_id', $sources->modelKeys())->delete();
         });
 
-        return back()->with('success', "Nomor gabungan '{$combinedName}' berhasil dibuat dari {$sources->count()} nomor pertandingan.");
+        $sourceCount = count($sourceIds);
+
+        return back()->with('success', "Nomor gabungan '{$combinedName}' berhasil dibuat dari {$sourceCount} nomor pertandingan.");
     }
 
     /**
      * Delete a generated combined category and reactivate its source categories.
      */
-    public function destroyCombinedMerge(Request $request, EventMatchCategory $matchCategory): RedirectResponse
+    public function destroyCombinedMerge(Request $request, EventMatchCategory $matchCategory, TournamentMergeViewService $viewService): RedirectResponse
     {
         $activeEvent = $this->eventForRequest($request);
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
-        abort_unless(
-            $matchCategory->event_id === $activeEvent->id
-                && $matchCategory->is_active
-                && $matchCategory->is_combined
-                && $matchCategory->merged_into_id === null,
-            404
-        );
+        DB::transaction(function () use ($activeEvent, $matchCategory, $viewService): void {
+            $this->lockMergeEvent($activeEvent);
+            $matchCategory = $activeEvent->matchCategories()->findOrFail($matchCategory->id);
 
-        $sources = $activeEvent->matchCategories()
-            ->where('merged_into_id', $matchCategory->id)
-            ->get();
+            abort_unless(
+                $matchCategory->event_id === $activeEvent->id
+                    && $matchCategory->is_active
+                    && $matchCategory->is_combined
+                    && $matchCategory->merged_into_id === null,
+                404
+            );
 
-        if ($sources->count() < 2) {
-            throw ValidationException::withMessages([
-                'combined_category' => 'Nomor gabungan tidak memiliki nomor asal yang dapat dipulihkan.',
-            ]);
-        }
+            $sources = $activeEvent->matchCategories()
+                ->where('merged_into_id', $matchCategory->id)
+                ->get();
 
-        if ($matchCategory->athleteEntries()->exists()) {
-            throw ValidationException::withMessages([
-                'combined_category' => 'Merge tidak dapat dihapus karena sudah memiliki peserta yang didaftarkan langsung.',
-            ]);
-        }
+            if ($sources->count() < 2) {
+                throw ValidationException::withMessages([
+                    'combined_category' => 'Nomor gabungan tidak memiliki nomor asal yang dapat dipulihkan.',
+                ]);
+            }
 
-        DB::transaction(function () use ($matchCategory, $sources): void {
-            $matchCategory->tournamentDrawing()->delete();
+            if ($matchCategory->athleteEntries()->exists()) {
+                throw ValidationException::withMessages([
+                    'combined_category' => 'Merge tidak dapat dihapus karena sudah memiliki peserta yang didaftarkan langsung.',
+                ]);
+            }
+
+            $this->discardMergeDrafts($activeEvent, [$matchCategory->id], $viewService);
             $sources->toQuery()->update([
                 'merged_into_id' => null,
                 'is_active' => true,
@@ -795,37 +768,95 @@ class TournamentController extends Controller
     /**
      * Merge an under-quota match category into a compatible category.
      */
-    public function storeMerge(StoreEventMatchCategoryMergeRequest $request, EventMatchCategory $matchCategory): RedirectResponse
-    {
+    public function storeMerge(
+        StoreEventMatchCategoryMergeRequest $request,
+        EventMatchCategory $matchCategory,
+        TournamentMergeViewService $viewService,
+    ): RedirectResponse {
         $activeEvent = $this->eventForRequest($request);
         abort_unless($activeEvent instanceof Event && $this->canManageTournament($request, $activeEvent), 403);
-        abort_unless($matchCategory->event_id === $activeEvent->id && $matchCategory->is_active && $matchCategory->merged_into_id === null, 404);
+        $targetCategory = DB::transaction(function () use ($activeEvent, $matchCategory, $request, $viewService): EventMatchCategory {
+            $this->lockMergeEvent($activeEvent);
+            $matchCategory = $activeEvent->matchCategories()->findOrFail($matchCategory->id);
+            abort_unless($matchCategory->event_id === $activeEvent->id && $matchCategory->is_active && $matchCategory->merged_into_id === null, 404);
 
-        $targetCategory = $activeEvent->matchCategories()
-            ->whereKey($request->validated('target_category_id'))
-            ->where('is_active', true)
-            ->whereNull('merged_into_id')
-            ->where('type', $matchCategory->type)
-            ->where('gender', $matchCategory->gender)
-            ->first();
+            $this->ensureMergeSourcesAreLeaves($activeEvent, [$matchCategory->id]);
 
-        if ($targetCategory === null || $targetCategory->is($matchCategory)) {
-            throw ValidationException::withMessages([
-                'target_category_id' => 'Pilih nomor pertandingan aktif yang kompatibel sebagai target penggabungan.',
+            $targetCategory = $activeEvent->matchCategories()
+                ->whereKey($request->validated('target_category_id'))
+                ->where('is_active', true)
+                ->whereNull('merged_into_id')
+                ->where('type', $matchCategory->type)
+                ->where('gender', $matchCategory->gender)
+                ->first();
+
+            if ($targetCategory === null || $targetCategory->is($matchCategory)) {
+                throw ValidationException::withMessages([
+                    'target_category_id' => 'Pilih nomor pertandingan aktif yang kompatibel sebagai target penggabungan.',
+                ]);
+            }
+
+            $counts = $viewService->participantCounts($activeEvent, false, [$matchCategory->id])->get($matchCategory->id, [
+                'participants' => 0,
+                'contingents' => 0,
             ]);
-        }
+            $minimumEntries = max(1, (int) $activeEvent->minimum_entries_per_category);
+            $minimumContingents = max(1, (int) $activeEvent->minimum_contingents_per_category);
 
-        DB::transaction(function () use ($matchCategory, $targetCategory): void {
-            TournamentDrawing::query()
-                ->whereIn('event_match_category_id', [$matchCategory->id, $targetCategory->id])
-                ->delete();
+            if ($counts['participants'] >= $minimumEntries && $counts['contingents'] >= $minimumContingents) {
+                throw ValidationException::withMessages([
+                    'target_category_id' => 'Nomor asal sudah memenuhi kuota dan tidak dapat digabungkan.',
+                ]);
+            }
+
+            $this->discardMergeDrafts($activeEvent, [$matchCategory->id, $targetCategory->id], $viewService);
             $matchCategory->update([
                 'merged_into_id' => $targetCategory->id,
                 'is_active' => false,
             ]);
+
+            return $targetCategory;
         });
 
         return back()->with('success', "Nomor pertandingan '{$matchCategory->name}' berhasil digabungkan ke '{$targetCategory->name}'.");
+    }
+
+    private function lockMergeEvent(Event $event): void
+    {
+        Event::query()->lockForUpdate()->findOrFail($event->id);
+    }
+
+    /** @param list<string> $sourceIds */
+    private function ensureMergeSourcesAreLeaves(Event $event, array $sourceIds): void
+    {
+        if ($event->matchCategories()->whereIn('merged_into_id', $sourceIds)->exists()) {
+            throw ValidationException::withMessages([
+                'merge' => 'Nomor yang sudah menampung hasil merge tidak dapat dijadikan nomor asal.',
+            ]);
+        }
+    }
+
+    /** @param list<string> $categoryIds */
+    private function discardMergeDrafts(Event $event, array $categoryIds, TournamentMergeViewService $viewService): void
+    {
+        if ($viewService->lockedCategoryIds($event, $categoryIds)->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'merge' => 'Ada bagan terkunci atau partai yang sudah berjalan. Nomor tersebut tidak dapat diubah melalui merge.',
+            ]);
+        }
+
+        $event->tournamentMatches()->whereIn('event_match_category_id', $categoryIds)->delete();
+        $event->tournamentDrawings()->whereIn('event_match_category_id', $categoryIds)->delete();
+    }
+
+    private function ensureDrawingEditable(Event $event, string $errorKey = 'drawing'): void
+    {
+        if ($event->tournamentDrawings()->whereIn('status', ['published', 'in_progress', 'completed'])->exists()
+            || $event->tournamentMatches()->where('is_bye', false)->whereIn('status', TournamentMatch::ScheduleLockedStatuses)->exists()) {
+            throw ValidationException::withMessages([
+                $errorKey => 'Bagan terkunci. Buka publikasi atau reset pertandingan melalui konfirmasi sebelum mengubah bagan.',
+            ]);
+        }
     }
 
     private function eventForRequest(Request $request): ?Event

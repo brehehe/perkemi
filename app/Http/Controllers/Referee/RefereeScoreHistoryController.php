@@ -29,17 +29,25 @@ class RefereeScoreHistoryController extends Controller
             ->whereBelongsTo($event)
             ->whereBelongsTo($referee);
 
-        $submittedQuery = (clone $scoreQuery)->where('status', 'submitted');
-        $scores = (clone $scoreQuery)
+        $totals = fn () => once(fn () => (clone $scoreQuery)
+            ->selectRaw('count(*) as total')
+            ->selectRaw('sum(case when status = ? then 1 else 0 end) as submitted', ['submitted'])
+            ->selectRaw('avg(case when status = ? then total_score end) as average_score', ['submitted'])
+            ->first());
+        $scores = fn () => (clone $scoreQuery)
             ->with([
                 'court:id,name',
-                'tournamentMatch:id,event_id,event_match_category_id,event_court_id,round_label,pool,match_sequence,participant_label,scheduled_start_at,status',
-                'tournamentMatch.matchCategory:id,name,type',
+                'tournamentMatch:id,event_id,event_match_category_id,event_court_id,round_label,pool,match_sequence,participant_label,scheduled_start_at,metadata',
+                'tournamentMatch.matchCategory:id,name,type,embu_composition_count',
             ])
             ->latest('updated_at')
             ->latest('id')
-            ->paginate(20)
-            ->withQueryString()
+            ->paginate(20, [
+                'id', 'tournament_match_id', 'event_court_id', 'tiebreak_round', 'judge_number',
+                'role', 'aspect_scores', 'completed_items', 'technique_subtotal', 'expression_subtotal',
+                'total_score', 'status', 'signature', 'notes', 'submitted_at', 'updated_at',
+            ], total: fn () => (int) $totals()->total)
+            ->appends('event_id', $event->id)
             ->through(fn (EmbuJudgeScore $score): array => [
                 'id' => $score->id,
                 'match_id' => $score->tournament_match_id,
@@ -57,6 +65,7 @@ class RefereeScoreHistoryController extends Controller
                 'role_label' => RefereeCourtRole::tryFrom($score->role)?->label() ?? $score->role,
                 'aspect_scores' => $score->aspect_scores ?? [],
                 'completed_items' => $score->completed_items,
+                'required_aspects' => $score->tournamentMatch?->embuScoringAspectCount() ?? 10,
                 'technique_subtotal' => (float) $score->technique_subtotal,
                 'expression_subtotal' => (float) $score->expression_subtotal,
                 'total_score' => (float) $score->total_score,
@@ -70,7 +79,7 @@ class RefereeScoreHistoryController extends Controller
 
         return Inertia::render('Referee/ScoreHistory', [
             'activeEvent' => $event->only(['id', 'name', 'slug', 'city', 'venue', 'start_date', 'end_date']),
-            'events' => $eventContext->accessibleEvents($request),
+            'events' => fn () => $eventContext->accessibleEvents($request),
             'referee' => [
                 'id' => $referee->id,
                 'name' => $referee->name,
@@ -79,13 +88,11 @@ class RefereeScoreHistoryController extends Controller
                 'dan_grade' => $referee->dan_grade,
                 'region' => $referee->region,
             ],
-            'summary' => [
-                'total' => (clone $scoreQuery)->count(),
-                'submitted' => (clone $submittedQuery)->count(),
-                'drafts' => (clone $scoreQuery)->where('status', '!=', 'submitted')->count(),
-                'average_score' => ($average = (clone $submittedQuery)->avg('total_score')) !== null
-                    ? round((float) $average, 2)
-                    : null,
+            'summary' => fn () => [
+                'total' => (int) $totals()->total,
+                'submitted' => (int) $totals()->submitted,
+                'drafts' => (int) $totals()->total - (int) $totals()->submitted,
+                'average_score' => $totals()->average_score !== null ? round((float) $totals()->average_score, 2) : null,
             ],
             'scores' => $scores,
         ]);

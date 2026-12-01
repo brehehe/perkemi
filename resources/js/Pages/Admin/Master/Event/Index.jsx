@@ -1,6 +1,6 @@
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import { Head, Link, router, useForm } from '@inertiajs/react';
-import { useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import {
@@ -13,6 +13,7 @@ import {
     Combobox,
     Modal,
     Pagination,
+    Skeleton,
 } from '@/Components/UI';
 
 export default function EventIndex({
@@ -25,15 +26,18 @@ export default function EventIndex({
         completed_events: 0,
         draft_events: 0,
     },
-    activeEvent = null,
     filters = { search: '', status: 'all' },
     homepageSettings = { home_landing_mode: 'default', featured_event_id: '' },
-    homepageEventOptions = [],
+    homepageEventOptions,
     auth = {},
 }) {
     const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'table'
     const [searchTerm, setSearchTerm] = useState(filters.search || '');
-    const [selectedStatus, setSelectedStatus] = useState(filters.status || 'all');
+    const [isFiltering, setIsFiltering] = useState(false);
+    const [filterFailed, setFilterFailed] = useState(false);
+    const selectedStatus = filters.status || 'all';
+    const appliedSearch = filters.search || '';
+    const hasFilters = Boolean(appliedSearch) || selectedStatus !== 'all';
 
     // Modals state
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -42,6 +46,8 @@ export default function EventIndex({
     const [deletingEvent, setDeletingEvent] = useState(null);
     const [activeTab, setActiveTab] = useState('general'); // 'general' | 'schedule' | 'fees'
     const [isHomepageModalOpen, setIsHomepageModalOpen] = useState(false);
+    const [isLoadingHomepageOptions, setIsLoadingHomepageOptions] = useState(false);
+    const [homepageOptionsFailed, setHomepageOptionsFailed] = useState(false);
 
     // Event Package Import Modal
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -71,6 +77,39 @@ export default function EventIndex({
         home_landing_mode: homepageSettings.home_landing_mode || 'default',
         featured_event_id: homepageSettings.featured_event_id || '',
     });
+
+    const loadHomepageEventOptions = () => {
+        if (homepageEventOptions || isLoadingHomepageOptions) return;
+
+        const handleFailure = () => {
+            setHomepageOptionsFailed(true);
+            return false;
+        };
+
+        router.reload({
+            only: ['homepageEventOptions'],
+            preserveErrors: true,
+            preserveUrl: true,
+            onStart: () => {
+                setHomepageOptionsFailed(false);
+                setIsLoadingHomepageOptions(true);
+            },
+            onSuccess: (page) => setHomepageOptionsFailed(!Array.isArray(page.props.homepageEventOptions)),
+            onNetworkError: handleFailure,
+            onHttpException: (response) => response.status >= 500 ? handleFailure() : undefined,
+            onFinish: () => setIsLoadingHomepageOptions(false),
+        });
+    };
+
+    const openHomepageSettings = () => {
+        setIsHomepageModalOpen(true);
+        if (homepageForm.data.home_landing_mode === 'featured_event') loadHomepageEventOptions();
+    };
+
+    const handleHomepageModeChange = (mode) => {
+        homepageForm.setData('home_landing_mode', mode);
+        if (mode === 'featured_event') loadHomepageEventOptions();
+    };
 
     // Inertia form for Create & Edit
     const {
@@ -103,15 +142,39 @@ export default function EventIndex({
         contact_phone: '',
     });
 
-    // Search filter submission
-    const handleFilter = (newStatus = selectedStatus, newSearch = searchTerm) => {
+    useEffect(() => {
+        setSearchTerm(appliedSearch);
+    }, [appliedSearch]);
+
+    const handleFilter = (status, search, page) => {
+        if (isFiltering) return;
+
+        const handleFailure = () => {
+            setFilterFailed(true);
+            return false;
+        };
+
         router.get(
             '/admin/master/event',
             {
-                search: newSearch,
-                status: newStatus,
+                search: search || undefined,
+                status: status === 'all' ? undefined : status,
+                page,
             },
-            { preserveState: true, replace: true }
+            {
+                only: ['events', 'filters'],
+                preserveScroll: true,
+                preserveState: true,
+                replace: true,
+                showProgress: false,
+                onStart: () => {
+                    setFilterFailed(false);
+                    setIsFiltering(true);
+                },
+                onNetworkError: handleFailure,
+                onHttpException: (response) => response.status >= 500 ? handleFailure() : undefined,
+                onFinish: () => setIsFiltering(false),
+            },
         );
     };
 
@@ -120,21 +183,11 @@ export default function EventIndex({
         handleFilter(selectedStatus, searchTerm);
     };
 
-    const handleStatusTabClick = (statusKey) => {
-        setSelectedStatus(statusKey);
-        handleFilter(statusKey, searchTerm);
-    };
+    const handlePageChange = (page) => handleFilter(selectedStatus, appliedSearch, page);
 
-    const handlePageChange = (page) => {
-        router.get(
-            '/admin/master/event',
-            {
-                search: searchTerm,
-                status: selectedStatus,
-                page,
-            },
-            { preserveState: true, replace: true }
-        );
+    const handleResetFilters = () => {
+        setSearchTerm('');
+        handleFilter('all', '');
     };
 
     // Open create modal
@@ -212,6 +265,8 @@ export default function EventIndex({
 
     const submitHomepageSettings = (e) => {
         e.preventDefault();
+        if (homepageForm.data.home_landing_mode === 'featured_event' && !homepageEventOptions) return;
+
         homepageForm.put('/admin/master/event/homepage-settings', {
             preserveScroll: true,
             onSuccess: () => setIsHomepageModalOpen(false),
@@ -245,7 +300,7 @@ export default function EventIndex({
             case 'ongoing':
                 return (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/80 whitespace-nowrap">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
                         Sedang Berlangsung
                     </span>
                 );
@@ -297,7 +352,7 @@ export default function EventIndex({
             onClick: () => openEditModal(event),
         },
         {
-            label: 'Pengaturan Lanjutan (14 Tab)',
+            label: 'Pengaturan Event',
             description: 'Kelola kelompok umur, nomor tanding, wasit & court',
             icon: <i className="fa-solid fa-sliders text-[#d4a843]" />,
             href: `/admin/master/event/${event.id}/detail`,
@@ -333,10 +388,10 @@ export default function EventIndex({
             label: 'Landing Beranda',
             description: 'Atur event yang ditampilkan di halaman beranda utama',
             icon: <i className="fa-solid fa-house-chimney-window text-[#c0392b]" />,
-            onClick: () => setIsHomepageModalOpen(true),
+            onClick: openHomepageSettings,
         },
         {
-            label: 'Pengaturan Global (14 Tab)',
+            label: 'Pengaturan Detail Event',
             description: 'Pengaturan detail komprehensif master event & aturan',
             icon: <i className="fa-solid fa-sliders text-[#d4a843]" />,
             href: '/admin/master/event/detail',
@@ -359,14 +414,14 @@ export default function EventIndex({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
                 <div className="min-w-0">
                     <h1 className="font-sans text-xl md:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                        Manajemen Event & Kejuaraan
+                        Kelola Event
                     </h1>
                     <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                        Kelola agenda kejuaraan, status operasional, serta pendaftaran setiap event secara terpisah.
+                        Status, jadwal, dan pendaftaran setiap kejuaraan.
                     </p>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2.5">
                     <ActionMenuDropdown
                         label="Pengaturan & Alat"
                         theme="light"
@@ -385,206 +440,52 @@ export default function EventIndex({
                 </div>
             </div>
 
-            {/* ════ 4 POLISHED STAT CARDS ════ */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-                {/* 1. Total Seluruh Event */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Total Seluruh Event
-                        </span>
-                        <div className="size-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[#c0392b] flex items-center justify-center shrink-0 border border-rose-100 dark:border-rose-900/30">
-                            <i className="fa-solid fa-trophy text-xs" />
-                        </div>
+            <dl aria-label="Ringkasan event" className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 lg:grid-cols-4">
+                {[
+                    ['Total event', stats.total_events],
+                    ['Event aktif', stats.active_events],
+                    ['Pendaftaran buka', stats.open_registration],
+                    ['Event selesai', stats.completed_events],
+                ].map(([label, count]) => (
+                    <div key={label} className="min-w-0 bg-white px-4 py-3 dark:bg-slate-900">
+                        <dt className="text-xs font-medium text-slate-600 dark:text-slate-400">{label}</dt>
+                        <dd className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">{count}</dd>
                     </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.total_events}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium text-[11px] border border-slate-200 dark:border-slate-700">
-                                <i className="fa-solid fa-database text-[9px] text-[#c0392b]" />
-                                Terdata di sistem
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 2. Event Operasional */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Event Operasional
-                        </span>
-                        <div className="size-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-[#b8860b] flex items-center justify-center shrink-0 border border-amber-200 dark:border-amber-900/30 shadow-2xs">
-                            <i className="fa-solid fa-star text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.active_events || 0}
-                        </div>
-                        <div className="mt-2 text-xs">
-                            <span className="text-slate-500 dark:text-slate-400 text-[11px] tabular-nums">
-                                {stats.active_events === 1 ? '1 event aktif di menu kerja' : `${stats.active_events || 0} event dapat berjalan bersamaan`}
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 3. Pendaftaran Terbuka */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Pendaftaran Terbuka
-                        </span>
-                        <div className="size-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-100 dark:border-blue-900/30">
-                            <i className="fa-solid fa-door-open text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.open_registration}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium text-[11px] border border-blue-200 dark:border-blue-800">
-                                <i className="fa-solid fa-user-plus text-[9px]" />
-                                Menerima kontingen
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. Event Selesai / Arsip */}
-                <div className="p-4 sm:p-5 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Event Selesai / Arsip
-                        </span>
-                        <div className="size-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-100 dark:border-emerald-900/30">
-                            <i className="fa-solid fa-box-archive text-xs" />
-                        </div>
-                    </div>
-                    <div className="mt-3">
-                        <div className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                            {stats.completed_events}
-                        </div>
-                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium text-[11px] border border-emerald-200 dark:border-emerald-800">
-                                <i className="fa-solid fa-medal text-[9px]" />
-                                Riwayat medali tersimpan
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            {/* ════ ACTIVE EVENT HERO BANNER (EXECUTIVE & CLEAN) ════ */}
-            {/* {activeEvent && (
-                <div className="relative rounded-2xl p-5 md:p-6 mb-6 border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900/90 shadow-2xs transition-all">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                        <div className="space-y-2.5 max-w-2xl min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/20">
-                                    <i className="fa-solid fa-crown text-[10px] text-[#b8860b]" />
-                                    Event Utama Aktif
-                                </span>
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 tabular-nums">
-                                    <i className="fa-regular fa-calendar text-[#3498db]" />
-                                    {activeEvent.dates}
-                                </span>
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
-                                    <i className="fa-solid fa-location-dot text-[#c0392b]" />
-                                    {activeEvent.venue}, {activeEvent.city}
-                                </span>
-                            </div>
-
-                            <div>
-                                <h2 className="font-sans text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug">
-                                    {activeEvent.name}
-                                </h2>
-                                {activeEvent.edition && (
-                                    <p className="text-xs text-[#b8860b] dark:text-[#f0c060] font-medium tracking-wide mt-0.5">
-                                        {activeEvent.edition}
-                                    </p>
-                                )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <i className="fa-solid fa-flag text-[#b8860b] text-[11px]" />
-                                    <strong className="text-slate-900 dark:text-white tabular-nums">{activeEvent.contingents_count}</strong> Kontingen Terhubung
-                                </span>
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <i className="fa-solid fa-file-signature text-emerald-600 text-[11px]" />
-                                    <strong className="text-slate-900 dark:text-white tabular-nums">{activeEvent.registrations_count}</strong> Berkas Registrasi
-                                </span>
-                            </div>
-                            {stats.active_events > 1 && (
-                                <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                                    Terdapat {stats.active_events} event aktif. Data registrasi, nomor pertandingan, verifikasi, drawing, dan merge dipisahkan berdasarkan event yang dipilih.
-                                </p>
-                            )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                            <a
-                                href={`/admin/event/${activeEvent.id}/enter`}
-                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#c0392b] hover:bg-[#a93226] text-white text-xs md:text-sm font-semibold shadow-xs transition-all cursor-pointer active:scale-95"
-                                title="Masuk Mode Event untuk mengelola kejuaraan ini"
-                            >
-                                <i className="fa-solid fa-right-to-bracket text-xs" />
-                                <span>Masuk Mode Event</span>
-                                <i className="fa-solid fa-arrow-right text-[11px] text-white/80" />
-                            </a>
-                            <Link
-                                href={`/admin/master/event/${activeEvent.id}/detail`}
-                                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs md:text-sm font-semibold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-                                title="Pengaturan & Detail Event (Kelompok Umur, Court, Nomor Tanding)"
-                            >
-                                <i className="fa-solid fa-sliders text-[#b8860b] text-xs" />
-                                <span>Kelola Detail</span>
-                            </Link>
-                        </div>
-                    </div>
-                </div>
-            )} */}
+                ))}
+            </dl>
 
             {/* ════ FILTER, SEARCH & VIEW CONTROLS ════ */}
-            <div className="p-3.5 mb-6 rounded-2xl bg-white dark:bg-slate-900 border border-[#ede9e1] dark:border-slate-800 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                 {/* Status Tabs */}
-                <div className="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
+                <div role="group" aria-label="Filter status event" className="flex flex-wrap items-center gap-1">
                     {statusTabs.map((tab) => {
                         const isSelected = selectedStatus === tab.key;
                         return (
                             <Button variant="unstyled" size="none"
                                 key={tab.key}
                                 type="button"
-                                onClick={() => handleStatusTabClick(tab.key)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer ${isSelected
+                                aria-pressed={isSelected}
+                                disabled={isFiltering}
+                                onClick={() => handleFilter(tab.key, searchTerm)}
+                                className={`inline-flex min-h-9 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] disabled:opacity-60 ${isSelected
                                         ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-2xs font-semibold'
                                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
                                     }`}
                             >
                                 <span>{tab.label}</span>
-                                <span
-                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums ${isSelected
-                                            ? 'bg-white/20 dark:bg-slate-900/20 text-white dark:text-slate-900'
-                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                                        }`}
-                                >
-                                    {tab.count}
-                                </span>
+                                <span className="tabular-nums">({tab.count})</span>
                             </Button>
                         );
                     })}
                 </div>
 
                 {/* Search & View Mode Switcher */}
-                <div className="flex items-center gap-3 shrink-0">
-                    <form onSubmit={handleSearchSubmit} className="w-full sm:w-64">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <form onSubmit={handleSearchSubmit} role="search" aria-label="Cari event" className="flex min-w-0 basis-full items-center gap-2 sm:basis-auto sm:grow">
                         <Input
+                            aria-label="Cari nama event, lokasi, atau penyelenggara"
                             value={searchTerm}
+                            disabled={isFiltering}
                             onChange={(event) => setSearchTerm(event.target.value)}
                             placeholder="Cari event, venue, kota..."
                             iconLeft={<i className="fa-solid fa-magnifying-glass" aria-hidden="true" />}
@@ -593,64 +494,67 @@ export default function EventIndex({
                                 setSearchTerm('');
                                 handleFilter(selectedStatus, '');
                             }}
-                            size="sm"
+                            containerClassName="min-w-0 w-full sm:max-w-xs"
                         />
+                        <Button type="submit" size="sm" disabled={isFiltering} className="min-h-11 shrink-0">Cari</Button>
                     </form>
 
                     {/* View Switcher */}
-                    <div className="flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0">
+                    <div role="group" aria-label="Tampilan daftar event" className="flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0">
                         <Button variant="unstyled" size="none"
                             type="button"
+                            aria-pressed={viewMode === 'table'}
                             onClick={() => setViewMode('table')}
-                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${viewMode === 'table'
+                            className={`min-h-9 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] ${viewMode === 'table'
                                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-semibold'
                                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                 }`}
                             title="Tampilan Tabel"
                         >
                             <i className="fa-solid fa-list text-xs" />
-                            <span className="hidden sm:inline">Tabel</span>
+                            <span>Tabel</span>
                         </Button>
                         <Button variant="unstyled" size="none"
                             type="button"
+                            aria-pressed={viewMode === 'grid'}
                             onClick={() => setViewMode('grid')}
-                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${viewMode === 'grid'
+                            className={`min-h-9 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c0392b] ${viewMode === 'grid'
                                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-semibold'
                                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                 }`}
                             title="Tampilan Kartu"
                         >
                             <i className="fa-solid fa-border-all text-xs" />
-                            <span className="hidden sm:inline">Kartu</span>
+                            <span>Kartu</span>
                         </Button>
                     </div>
                 </div>
             </div>
 
-            {/* ════ MAIN CONTENT (TABLE OR GRID) ════ */}
+            {isFiltering && <p role="status" className="mb-3 text-sm text-slate-600 dark:text-slate-400">Memperbarui daftar event…</p>}
+            {filterFailed && <p role="alert" className="mb-3 text-sm text-rose-700 dark:text-rose-300">Daftar belum dapat diperbarui. Ulangi pencarian atau pilihan filter.</p>}
             {events.data.length === 0 ? (
-                <div className="p-12 text-center rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
+                <div aria-busy={isFiltering} inert={isFiltering} className="p-8 sm:p-12 text-center rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
                     <div className="size-14 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-[#c0392b] flex items-center justify-center mx-auto mb-4 text-xl border border-rose-100 dark:border-rose-900/30">
                         <i className="fa-solid fa-calendar-xmark" />
                     </div>
                     <h3 className="font-sans text-base font-bold text-slate-900 dark:text-white">
-                        Tidak Ada Event Ditemukan
+                        {hasFilters ? 'Tidak ada event yang cocok' : 'Belum ada event'}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-                        Belum ada event kejuaraan dengan kriteria pencarian ini. Anda dapat membuat agenda event baru.
+                        {hasFilters ? 'Coba ubah kata kunci atau status event.' : 'Tambahkan event untuk membuat agenda kejuaraan.'}
                     </p>
                     <Button variant="unstyled" size="none"
                         type="button"
-                        onClick={openCreateModal}
+                        onClick={hasFilters ? handleResetFilters : openCreateModal}
                         className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#c0392b] hover:bg-[#a93226] text-white text-xs font-semibold cursor-pointer shadow-2xs"
                     >
-                        <i className="fa-solid fa-plus" />
-                        <span>Tambah Event Baru</span>
+                        {hasFilters ? 'Reset filter' : 'Tambah Event'}
                     </Button>
                 </div>
             ) : viewMode === 'table' ? (
                 /* ════ ELEVATED & TIDY TABLE VIEW (NO HORIZONTAL OVERFLOW) ════ */
-                <div className="mb-6 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden">
+                <div aria-busy={isFiltering} inert={isFiltering} className="mb-6 rounded-2xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden">
                     <TableContainer ariaLabel="Tabel data master kejuaraan">
                         <table className="w-full text-left text-xs border-collapse">
                             <thead>
@@ -860,7 +764,7 @@ export default function EventIndex({
                     )}
                 </div>
             ) : (
-                <>
+                <div aria-busy={isFiltering} inert={isFiltering}>
                     {/* ════ GRID CARDS VIEW (4 COLUMNS & RICH COVER IMAGES) ════ */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-4 gap-4 md:gap-5 mb-6">
                         {events.data.map((event) => (
@@ -1040,7 +944,7 @@ export default function EventIndex({
                             onPageChange={handlePageChange}
                         />
                     )}
-                </>
+                </div>
             )}
 
             <Modal
@@ -1055,7 +959,7 @@ export default function EventIndex({
                             className="px-4 py-2 rounded-xl border border-[#ded8ce] bg-white text-xs font-semibold text-[#706860] hover:bg-[#f7f4ef]">
                             Batal
                         </Button>
-                        <Button variant="unstyled" size="none" type="submit" form="homepage-settings-form" disabled={homepageForm.processing}
+                        <Button variant="unstyled" size="none" type="submit" form="homepage-settings-form" disabled={homepageForm.processing || (homepageForm.data.home_landing_mode === 'featured_event' && !homepageEventOptions)}
                             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#c0392b] text-white text-xs font-semibold hover:bg-[#a93226] disabled:opacity-60">
                             <i className="fa-solid fa-check"></i>
                             {homepageForm.processing ? 'Menyimpan...' : 'Simpan Pengaturan'}
@@ -1069,7 +973,7 @@ export default function EventIndex({
                         label="Mode Beranda"
                         variant="cards"
                         value={homepageForm.data.home_landing_mode}
-                        onChange={(value) => homepageForm.setData('home_landing_mode', value)}
+                        onChange={handleHomepageModeChange}
                         error={homepageForm.errors.home_landing_mode}
                         options={[
                             {
@@ -1093,7 +997,7 @@ export default function EventIndex({
                         ]}
                     />
 
-                    {homepageForm.data.home_landing_mode === 'featured_event' && (
+                    {homepageForm.data.home_landing_mode === 'featured_event' && homepageEventOptions && (
                         <Combobox
                             label="Event yang Ditampilkan"
                             value={homepageForm.data.featured_event_id}
@@ -1103,6 +1007,21 @@ export default function EventIndex({
                             searchPlaceholder="Cari nama event..."
                             error={homepageForm.errors.featured_event_id}
                         />
+                    )}
+
+                    {homepageForm.data.home_landing_mode === 'featured_event' && !homepageEventOptions && (
+                        homepageOptionsFailed ? (
+                            <div role="alert" className="space-y-2 text-sm text-rose-700 dark:text-rose-300">
+                                <p>Pilihan event belum dapat dimuat.</p>
+                                <Button type="button" variant="outline" size="sm" onClick={loadHomepageEventOptions}>Coba lagi</Button>
+                            </div>
+                        ) : (
+                            <div role="status" className="space-y-2">
+                                <span className="sr-only">Memuat pilihan event</span>
+                                <Skeleton className="h-4 w-36 motion-reduce:animate-none" />
+                                <Skeleton className="h-11 w-full motion-reduce:animate-none" />
+                            </div>
+                        )
                     )}
 
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900">

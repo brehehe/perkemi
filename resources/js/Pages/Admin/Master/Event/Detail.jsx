@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
+import { Head, Link, router, useForm } from '@inertiajs/react';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Button, Input, Combobox, Modal } from '@/Components/UI';
+import Skeleton from '@/Components/UI/Feedback/Skeleton';
+import { eventDetailTabs, eventDetailTabProps } from './eventDetailTabs';
 import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 
 // Extracted Tab Components
@@ -18,12 +20,14 @@ import FieldCoordinatorsTab from './Tabs/FieldCoordinatorsTab';
 import InfoTab from './Tabs/InfoTab';
 import DatesTab from './Tabs/DatesTab';
 import FeesTab from './Tabs/FeesTab';
+import FestivalRulesTab from './Tabs/FestivalRulesTab';
 import EventDataSyncForm from './EventDataSyncForm';
 import TransferAssignmentModal from './Tabs/TransferAssignmentModal';
 import OfficialsRosterTab from './Tabs/OfficialsRosterTab';
 
 export default function EventDetail({
     event = {},
+    activeTab = 'info',
     counts = {
         age_categories: 0,
         courts: 0,
@@ -61,89 +65,36 @@ export default function EventDetail({
     arbitrationSummary = {},
     arbitrationPersonnel = [],
     arbitrationRoleUsers = [],
-    arbitrationAttendances = [],
-    arbitrationScores = [],
 }) {
-    const getInitialTab = () => {
-        if (typeof window !== 'undefined') {
-            const paramTab = new URLSearchParams(window.location.search).get('tab');
-            if (paramTab) return paramTab;
-            const hashTab = window.location.hash.replace('#', '');
-            if (hashTab) return hashTab;
-        }
-        return 'info';
-    };
-
-    const [activeTab, setActiveTab] = useState(getInitialTab);
-
-    const handleTabChange = (tabId) => {
-        setActiveTab(tabId);
-        if (typeof window !== 'undefined') {
-            const url = new URL(window.location.href);
-            url.searchParams.set('tab', tabId);
-            window.history.replaceState({}, '', url.toString());
-        }
-        router.get(
-            '/admin/master/event/detail',
-            { event_id: event.id, tab: tabId },
-            {
-                preserveState: true,
-                preserveScroll: true,
-                replace: true,
-            }
-        );
-    };
-
-    // Tab horizontal scroll control
-    const tabScrollRef = useRef(null);
-    const [canScrollLeft, setCanScrollLeft] = useState(false);
-    const [canScrollRight, setCanScrollRight] = useState(false);
-
-    const checkTabScroll = () => {
-        if (tabScrollRef.current) {
-            const { scrollLeft, scrollWidth, clientWidth } = tabScrollRef.current;
-            setCanScrollLeft(scrollLeft > 5);
-            setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 5);
-        }
-    };
+    const [pendingTab, setPendingTab] = useState(null);
+    const navigationRequest = useRef(null);
 
     useEffect(() => {
-        checkTabScroll();
-        window.addEventListener('resize', checkTabScroll);
-        return () => window.removeEventListener('resize', checkTabScroll);
-    }, []);
+        const start = router.on('start', ({ detail: { visit } }) => {
+            const { pathname, searchParams } = visit.url;
+            const tab = searchParams.get('tab');
+            if (visit.method !== 'get' || pathname !== '/admin/master/event/detail'
+                || searchParams.get('event_id') !== event.id || !tab || tab === activeTab) return;
 
-    const { url } = usePage();
-    useEffect(() => {
-        if (typeof window !== 'undefined') {
-            const paramTab = new URLSearchParams(window.location.search).get('tab');
-            if (paramTab && paramTab !== activeTab) {
-                setActiveTab(paramTab);
-            }
-        }
-    }, [url]);
+            navigationRequest.current = visit.url.href;
+            setPendingTab(tab);
+        });
+        const finish = router.on('finish', ({ detail: { visit } }) => {
+            if (navigationRequest.current !== visit.url.href) return;
+            navigationRequest.current = null;
+            setPendingTab(null);
+        });
 
-    const scrollTabs = (direction) => {
-        if (tabScrollRef.current) {
-            tabScrollRef.current.scrollBy({
-                left: direction === 'left' ? -220 : 220,
-                behavior: 'smooth',
-            });
-        }
-    };
+        return () => { start(); finish(); };
+    }, [activeTab, event.id]);
 
-    const handleTabWheel = (e) => {
-        if (tabScrollRef.current) {
-            const { scrollLeft, scrollWidth, clientWidth } = tabScrollRef.current;
-            const maxScroll = scrollWidth - clientWidth;
-            if (maxScroll > 0) {
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                    if ((e.deltaY > 0 && scrollLeft < maxScroll) || (e.deltaY < 0 && scrollLeft > 0)) {
-                        tabScrollRef.current.scrollLeft += e.deltaY;
-                    }
-                }
-            }
-        }
+    const handleTabChange = (tab) => {
+        if (tab === activeTab) return;
+        router.get('/admin/master/event/detail', { event_id: event.id, tab }, {
+            only: eventDetailTabProps(tab),
+            preserveState: true,
+            preserveScroll: true,
+        });
     };
 
     // ══════════════════════════════════════════════════════════════
@@ -425,7 +376,7 @@ export default function EventDetail({
                                         }`}
                                 >
                                     <span
-                                        className={`size-1.5 rounded-full ${event.is_active ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                                        className={`size-1.5 rounded-full ${event.is_active ? 'bg-emerald-500' : 'bg-slate-400'
                                             }`}
                                     />
                                     {event.is_active ? 'Aktif untuk Operasional' : 'Nonaktif'}
@@ -446,7 +397,7 @@ export default function EventDetail({
                                     >
                                         {event.status === 'completed' && <i className="fa-solid fa-circle-check text-[9px]" />}
                                         {event.status === 'open_registration' && <span className="size-1.5 rounded-full bg-blue-500" />}
-                                        {event.status === 'ongoing' && <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />}
+                                        {event.status === 'ongoing' && <span className="size-1.5 rounded-full bg-amber-500" />}
                                         {event.status === 'closed' && <i className="fa-solid fa-lock text-[8.5px]" />}
                                         {event.status === 'draft' && <i className="fa-solid fa-clock text-[8.5px]" />}
                                         <span>{event.status_label || event.status}</span>
@@ -521,238 +472,40 @@ export default function EventDetail({
                     </div>
                 </div>
 
-                {/* ════ KPI STATS ROW (5 COLUMNS) ════ */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                    <div className="p-4 rounded-xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all hover:border-[#d4a843]/40">
-                        <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                Kelompok Umur
-                            </p>
-                            <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-users-line text-xs" aria-hidden="true" />
-                            </div>
+                <dl className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-5 dark:border-slate-700 dark:bg-slate-900">
+                    {[
+                        ['Kelompok Umur', counts.age_categories],
+                        ['Lapangan / Tatami', counts.courts],
+                        ['Nomor Pertandingan', counts.match_categories],
+                        ['Sesi Rundown', counts.rundowns],
+                        ['Wasit & Juri', counts.referees],
+                    ].map(([label, value]) => (
+                        <div key={label} className="min-w-0 px-2 py-1">
+                            <dt className="text-xs font-medium text-slate-600 dark:text-slate-300">{label}</dt>
+                            <dd className="text-xl font-bold tabular-nums">{value ?? 0}</dd>
                         </div>
-                        <div className="mt-2.5">
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                                {counts.age_categories || 0}
-                            </h3>
-                            <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">Kategori Usia</p>
-                        </div>
-                    </div>
+                    ))}
+                </dl>
 
-                    <div className="p-4 rounded-xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all hover:border-[#d4a843]/40">
-                        <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                Lapangan / Tatami
-                            </p>
-                            <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-vector-square text-xs" aria-hidden="true" />
-                            </div>
-                        </div>
-                        <div className="mt-2.5">
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                                {counts.courts || 0}
-                            </h3>
-                            <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">Tatami Pertandingan</p>
-                        </div>
-                    </div>
+                <label className="block max-w-md text-sm font-semibold lg:hidden">
+                    Bagian Detail Event
+                    <select value={pendingTab || activeTab} onChange={(change) => handleTabChange(change.target.value)}
+                        className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900">
+                        {eventDetailTabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                        {activeTab === 'tournament' && <option value="tournament">Pertandingan & Drawing</option>}
+                    </select>
+                </label>
 
-                    <div className="p-4 rounded-xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all hover:border-[#d4a843]/40">
-                        <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                Nomor Tanding
-                            </p>
-                            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-award text-xs" aria-hidden="true" />
-                            </div>
+                {pendingTab && (
+                    <section role="status" aria-busy="true" aria-label="Memuat bagian Detail Event"
+                        className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-6">
+                        <Skeleton className="h-6 w-48 motion-reduce:animate-none" />
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-11 motion-reduce:animate-none" />)}
                         </div>
-                        <div className="mt-2.5">
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                                {counts.match_categories || 0}
-                            </h3>
-                            <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">Nomor Kelas Dibuka</p>
-                        </div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all hover:border-[#d4a843]/40">
-                        <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                Sesi Rundown
-                            </p>
-                            <div className="w-8 h-8 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-clock-rotate-left text-xs" aria-hidden="true" />
-                            </div>
-                        </div>
-                        <div className="mt-2.5">
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                                {counts.rundowns || 0}
-                            </h3>
-                            <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">Sesi Terjadwal</p>
-                        </div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-[#ede9e1] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs flex flex-col justify-between transition-all hover:border-[#d4a843]/40">
-                        <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                Korps Arbitrase
-                            </p>
-                            <div className="w-8 h-8 rounded-lg bg-[#c0392b]/10 text-[#c0392b] flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-scale-balanced text-xs" aria-hidden="true" />
-                            </div>
-                        </div>
-                        <div className="mt-2.5">
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums">
-                                {counts.referees || eventReferees.length || 0}
-                            </h3>
-                            <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">Wasit & Juri Ditugaskan</p>
-                        </div>
-                    </div>
-                </div>
-
-                {/* ════ TAB NAVIGATION BAR ════ */}
-                {/* <div className="relative bg-white dark:bg-slate-900 border border-[#ede9e1] dark:border-slate-800 rounded-xl shadow-2xs p-1.5 sticky top-2 z-20">
-                    <div
-                        ref={tabScrollRef}
-                        onScroll={checkTabScroll}
-                        onWheel={handleTabWheel}
-                        className="flex gap-1.5 overflow-x-auto scroll-smooth no-scrollbar"
-                    >
-                        {[
-                            {
-                                id: 'info',
-                                label: 'Informasi Event',
-                                icon: 'fa-circle-info',
-                            },
-                            {
-                                id: 'dates',
-                                label: 'Tanggal Acara',
-                                icon: 'fa-calendar-days',
-                            },
-                            {
-                                id: 'fees',
-                                label: 'Biaya Kontingen',
-                                icon: 'fa-money-bill-wave',
-                            },
-                            { id: 'participant_rules', label: 'Persyaratan Peserta', icon: 'fa-user-shield' },
-                            {
-                                id: 'age_categories',
-                                label: 'Kelompok Umur',
-                                icon: 'fa-users-line',
-                                count: counts.age_categories,
-                            },
-                            {
-                                id: 'matches',
-                                label: 'Nomer Pertandingan',
-                                icon: 'fa-award',
-                                count: counts.match_categories,
-                            },
-                            {
-                                id: 'courts',
-                                label: 'Lapangan (Court)',
-                                icon: 'fa-vector-square',
-                                count: counts.courts,
-                            },
-                            {
-                                id: 'rundown',
-                                label: 'Sesi Acara & Rundown',
-                                icon: 'fa-clock-rotate-left',
-                                count: counts.rundowns,
-                            },
-                            {
-                                id: 'tournament',
-                                label: 'Pertandingan & Drawing',
-                                icon: 'fa-diagram-project',
-                                count: tournamentSummary.total_matches,
-                            },
-                            {
-                                id: 'referees',
-                                label: 'Wasit & Juri',
-                                icon: 'fa-scale-balanced',
-                                count: counts.referees || eventReferees.length,
-                            },
-                            {
-                                id: 'arbitration',
-                                label: 'Dewan Arbitrase',
-                                icon: 'fa-gavel',
-                                count: eventArbitrators.length || counts.arbitrators || counts.arbitration || 0,
-                            },
-                            {
-                                id: 'officials_roster',
-                                label: 'Roster & Presensi Petugas',
-                                icon: 'fa-clipboard-user',
-                                count: (counts.referees || 0) + (counts.arbitrators || 0) + (counts.clerks || 0) + (counts.field_coordinators || 0),
-                            },
-                            {
-                                id: 'clerks',
-                                label: 'Panitera',
-                                icon: 'fa-clipboard-list',
-                                count: counts.clerks || eventClerks.length,
-                            },
-                            {
-                                id: 'field_coordinators',
-                                label: 'Koordinator Lapangan',
-                                icon: 'fa-people-group',
-                                count: counts.field_coordinators || eventFieldCoordinators.length,
-                            },
-                            {
-                                id: 'sync',
-                                label: 'Ekspor & Impor (Sync Offline)',
-                                icon: 'fa-cloud-arrow-up',
-                            },
-                        ].map((tab) => {
-                            const isActive = activeTab === tab.id;
-                            return (
-                                <button
-                                    key={tab.id}
-                                    type="button"
-                                    onClick={() => handleTabChange(tab.id)}
-                                    className={`flex shrink-0 items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                                        isActive
-                                            ? 'bg-[#c0392b] text-white shadow-2xs'
-                                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white font-semibold'
-                                    }`}
-                                >
-                                    <i className={`fa-solid ${tab.icon} text-xs ${isActive ? 'text-white' : 'text-slate-400 dark:text-slate-500'}`} />
-                                    <span>{tab.label}</span>
-                                    {tab.count !== undefined && (
-                                        <span
-                                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                                isActive
-                                                    ? 'bg-white/20 text-white'
-                                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                                            }`}
-                                        >
-                                            {tab.count}
-                                        </span>
-                                    )}
-                                </button>
-                            );
-                        })}
-                    </div>
-
-                    {canScrollLeft && (
-                        <button
-                            type="button"
-                            onClick={() => scrollTabs('left')}
-                            className="absolute left-2 top-1/2 -translate-y-1/2 flex size-7 items-center justify-center rounded-full border border-[#ede9e1] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 shadow-md hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                            aria-label="Geser tab ke kiri"
-                        >
-                            <i className="fa-solid fa-chevron-left text-xs" aria-hidden="true" />
-                        </button>
-                    )}
-
-                    {canScrollRight && (
-                        <button
-                            type="button"
-                            onClick={() => scrollTabs('right')}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 flex size-7 items-center justify-center rounded-full border border-[#ede9e1] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 shadow-md hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                            aria-label="Geser tab ke kanan"
-                        >
-                            <i className="fa-solid fa-chevron-right text-xs" aria-hidden="true" />
-                        </button>
-                    )}
-                </div> */}
-
+                    </section>
+                )}
+                <section aria-label={eventDetailTabs.find(({ id }) => id === activeTab)?.label || 'Pertandingan & Drawing'} hidden={Boolean(pendingTab)}>
                 {/* ════ TAB CONTENT ROUTER ════ */}
                 {activeTab === 'age_categories' && (
                     <AgeCategoriesTab event={event} ageCategories={ageCategories} />
@@ -860,6 +613,10 @@ export default function EventDetail({
                     />
                 )}
 
+                {activeTab === 'festival_rules' && (
+                    <FestivalRulesTab event={event} />
+                )}
+
                 {activeTab === 'sync' && (
                     <EventDataSyncForm
                         event={event}
@@ -867,6 +624,7 @@ export default function EventDetail({
                         tournamentSummary={tournamentSummary}
                     />
                 )}
+                </section>
             </div>
 
             {/* ════ MODALS ════ */}

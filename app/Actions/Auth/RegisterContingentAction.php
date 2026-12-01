@@ -44,9 +44,10 @@ class RegisterContingentAction
             $user->assignRole($role);
 
             // Connect to specified event if provided, otherwise fallback to active event
+            $eventQuery = Event::query()->select(['id', 'start_date', 'is_paid', 'fee_per_contingent']);
             $targetEvent = $eventId
-                ? Event::query()->findOrFail($eventId)
-                : Event::active()->first();
+                ? $eventQuery->findOrFail($eventId)
+                : $eventQuery->active()->first();
 
             // Create contingent profile linked to user
             $contingent = Contingent::create([

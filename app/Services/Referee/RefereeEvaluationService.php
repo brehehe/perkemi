@@ -113,47 +113,38 @@ class RefereeEvaluationService
             ->orderBy('name')
             ->get();
 
-        // 2. Preload matches and relationships with eager loading
-        $matches = TournamentMatch::query()
-            ->whereBelongsTo($event)
-            ->whereHas('matchCategory', fn ($q) => $q->where('type', 'embu'))
-            ->select([
-                'id',
-                'event_id',
-                'event_court_id',
-                'event_match_category_id',
-                'match_sequence',
-                'round_label',
-                'participant_label',
-                'participant_entry_id',
-                'metadata',
-            ])
-            ->with([
-                'matchCategory:id,name,type',
-                'court:id,name',
-                'participantEntry.athlete.contingent:id,name,city',
-            ])
-            ->get()
-            ->keyBy('id');
-
-        // Batch load any contingent IDs found solely in match metadata
-        $missingContingentIds = $matches
-            ->filter(fn (TournamentMatch $m): bool => ! $m->participantEntry?->athlete?->contingent)
-            ->map(fn (TournamentMatch $m) => data_get($m->metadata, 'contingent_id'))
-            ->filter()
-            ->unique()
-            ->values();
-
-        $extraContingents = $missingContingentIds->isNotEmpty()
-            ? Contingent::query()->whereIn('id', $missingContingentIds)->get(['id', 'name', 'city'])->keyBy('id')
-            : collect();
-
-        // 3. Load submitted judge scores
+        // 2. Load submitted judge scores first
         $judgeScores = EmbuJudgeScore::query()
             ->whereBelongsTo($event)
             ->where('status', 'submitted')
             ->select(['id', 'event_id', 'tournament_match_id', 'referee_id', 'total_score'])
             ->get();
+
+        $scoredMatchIds = $judgeScores->pluck('tournament_match_id')->filter()->unique()->values();
+
+        // 3. Preload ONLY matches that actually have submitted judge scores
+        $matches = $scoredMatchIds->isNotEmpty()
+            ? TournamentMatch::query()
+                ->whereIn('id', $scoredMatchIds)
+                ->select([
+                    'id',
+                    'event_id',
+                    'event_court_id',
+                    'event_match_category_id',
+                    'match_sequence',
+                    'round_label',
+                    'participant_label',
+                    'participant_entry_id',
+                    'metadata',
+                ])
+                ->with([
+                    'matchCategory:id,name,type',
+                    'court:id,name',
+                    'participantEntry.athlete.contingent:id,name,city',
+                ])
+                ->get()
+                ->keyBy('id')
+            : collect();
 
         // 4. Precompute per-match statistics in O(M)
         $scoresByMatch = $judgeScores->groupBy('tournament_match_id');

@@ -10,7 +10,6 @@ use App\Models\Referee;
 use App\Models\RefereeAttendance;
 use App\Models\RefereeCourtAssignmentHistory;
 use App\Models\RefereeCourtAttendance;
-use App\Models\TournamentMatch;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +34,8 @@ class SwapOrMoveRefereeAction
     /**
      * Swap two referees (within the same court or across courts) OR move a referee to a target court/role.
      *
+     * @param  list<string>|null  $allowedCourtIds
+     *
      * @throws ValidationException
      */
     public function execute(
@@ -44,6 +45,7 @@ class SwapOrMoveRefereeAction
         ?EventCourt $targetCourt = null,
         ?string $targetRole = null,
         ?string $changedByUserId = null,
+        ?array $allowedCourtIds = null,
     ): string {
         if (! $sourceReferee->is_active) {
             throw ValidationException::withMessages([
@@ -100,6 +102,7 @@ class SwapOrMoveRefereeAction
             $targetCourt,
             $targetRole,
             $changedByUserId,
+            $allowedCourtIds,
         ): string {
             $activeCourts = $event->courts()
                 ->where('is_active', true)
@@ -125,6 +128,12 @@ class SwapOrMoveRefereeAction
                     ->lockForUpdate()
                     ->first()
                 : null;
+
+            if ($allowedCourtIds !== null) {
+                foreach ([$sourceAssignment?->event_court_id, $targetAssignment?->event_court_id, $targetCourt?->id] as $courtId) {
+                    abort_if($courtId !== null && ! in_array($courtId, $allowedCourtIds, true), 403);
+                }
+            }
 
             // Jika mode direct move (targetRole / targetCourt dipilih tanpa targetReferee spesifik)
             if (! $targetReferee && ($targetCourt || $targetRole)) {
@@ -192,122 +201,6 @@ class SwapOrMoveRefereeAction
 
                 $targetNewCourtId = null;
                 $targetNewRole = null;
-            }
-
-            // Identifikasi semua court yang terpengaruh
-            $affectedCourtIds = collect([
-                $sourceOldCourtId,
-                $sourceNewCourtId,
-                $targetOldCourtId,
-                $targetNewCourtId,
-            ])->filter()->unique()->values();
-
-            // Simulasi susunan seluruh court yang terpengaruh untuk validasi SOP
-            foreach ($affectedCourtIds as $courtId) {
-                $court = $activeCourts->get($courtId);
-                if (! $court) {
-                    continue;
-                }
-
-                $courtAssignments = EventCourtAssignment::query()
-                    ->where('event_court_id', $courtId)
-                    ->where('staff_type', 'referee')
-                    ->lockForUpdate()
-                    ->get();
-
-                $simulatedRoles = [];
-                foreach ($courtAssignments as $asn) {
-                    $simulatedRoles[$asn->staff_id] = $asn->role;
-                }
-
-                // Terapkan perubahan source
-                if ($sourceOldCourtId === $courtId) {
-                    unset($simulatedRoles[$sourceReferee->id]);
-                }
-                if ($sourceNewCourtId === $courtId) {
-                    $simulatedRoles[$sourceReferee->id] = $sourceNewRole;
-                }
-
-                // Terapkan perubahan target jika ada
-                if ($targetReferee) {
-                    if ($targetOldCourtId === $courtId) {
-                        unset($simulatedRoles[$targetReferee->id]);
-                    }
-                    if ($targetNewCourtId === $courtId) {
-                        $simulatedRoles[$targetReferee->id] = $targetNewRole;
-                    }
-                }
-
-                $simulatedRefereeModels = Referee::query()
-                    ->whereIn('id', array_keys($simulatedRoles))
-                    ->get()
-                    ->keyBy('id');
-
-                // 1. VALIDASI KUALIFIKASI WASIT UTAMA (Wajib IV DAN+ / Wasit Nasional) [SOP Wasit 3.3]
-                $chiefId = null;
-                foreach ($simulatedRoles as $refId => $role) {
-                    if ($role === RefereeCourtRole::Chief->value) {
-                        $chiefId = $refId;
-                        break;
-                    }
-                }
-
-                if ($chiefId && $simulatedRefereeModels->has($chiefId)) {
-                    $newChief = $simulatedRefereeModels->get($chiefId);
-                    $isQualified = GenerateRefereeCourtPanelsAction::isChiefQualified($newChief);
-
-                    if (! $isQualified) {
-                        throw ValidationException::withMessages([
-                            'swap' => "Pertukaran ditolak: Wasit {$newChief->name} ({$newChief->dan_grade}) berstatus III DAN sehingga belum memenuhi kualifikasi Wasit Utama (minimal IV DAN atau Wasit Nasional). Ketentuan Wasit Utama wajib minimal IV DAN ke atas.",
-                        ]);
-                    }
-                }
-
-                // 2. VALIDASI ANTI-BIAS ASAL DAERAH: MAKSIMAL 2 WASIT DARI KOTA YANG SAMA DI TATAMI [SOP Wasit 3.2 & 3.3]
-                $tatamiReferees = collect();
-                foreach ($simulatedRoles as $refId => $role) {
-                    if (in_array($role, self::TATAMI_ROLES, true) && $simulatedRefereeModels->has($refId)) {
-                        $tatamiReferees->push($simulatedRefereeModels->get($refId));
-                    }
-                }
-
-                $cityCounts = [];
-                foreach ($tatamiReferees as $tatamiRef) {
-                    $city = GenerateRefereeCourtPanelsAction::normalizeCity($tatamiRef->region);
-                    $cityCounts[$city] = ($cityCounts[$city] ?? 0) + 1;
-                }
-
-                foreach ($cityCounts as $city => $count) {
-                    if ($count > 2) {
-                        throw ValidationException::withMessages([
-                            'swap' => "Pertukaran ditolak: Dalam satu susunan 5 wasit tatami di {$court->name}, maksimal hanya boleh 2 wasit dari daerah yang sama ({$city}: {$count} orang) sesuai ketentuan anti-bias SOP Wasit (3.3).",
-                        ]);
-                    }
-                }
-
-                // 3. VALIDASI BENTURAN KEPENTINGAN DENGAN ATLET BERTANDING [SOP Wasit 3.3 & 4]
-                $activeMatch = TournamentMatch::query()
-                    ->where('event_court_id', $court->id)
-                    ->whereIn('status', ['in_progress', 'ongoing', 'calling'])
-                    ->with(['redEntry.athlete.contingent', 'blueEntry.athlete.contingent', 'participantEntry.athlete.contingent'])
-                    ->first();
-
-                if ($activeMatch) {
-                    $competingRegions = collect([
-                        $activeMatch->redEntry?->athlete?->contingent?->name,
-                        $activeMatch->blueEntry?->athlete?->contingent?->name,
-                        $activeMatch->participantEntry?->athlete?->contingent?->name,
-                    ])->filter()->map(fn ($c) => GenerateRefereeCourtPanelsAction::normalizeCity($c))->unique();
-
-                    foreach ($tatamiReferees as $tatamiRef) {
-                        $refCity = GenerateRefereeCourtPanelsAction::normalizeCity($tatamiRef->region);
-                        if ($competingRegions->contains($refCity)) {
-                            throw ValidationException::withMessages([
-                                'swap' => "Pertukaran ditolak karena benturan kepentingan: Wasit {$tatamiRef->name} berasal dari daerah yang sama ({$tatamiRef->region}) dengan atlet/kontingen yang sedang bertanding di {$court->name} saat ini (SOP Wasit 3.3 & 4).",
-                            ]);
-                        }
-                    }
-                }
             }
 
             // EKSEKUSI PERUBAHAN DI DATABASE

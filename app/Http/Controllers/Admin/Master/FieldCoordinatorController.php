@@ -21,8 +21,8 @@ class FieldCoordinatorController extends Controller
         $search = $request->string('search')->trim()->toString();
         $likeOperator = config('database.default') === 'pgsql' ? 'ilike' : 'like';
         $fieldCoordinators = FieldCoordinator::query()
-            ->when($search, fn ($query) => $query->where(fn ($query) => $query->where('name', $likeOperator, "%{$search}%")->orWhere('region', $likeOperator, "%{$search}%")))
-            ->orderBy('name')->paginate(15)->withQueryString();
+            ->when($search !== '', fn ($query) => $query->where(fn ($query) => $query->where('name', $likeOperator, "%{$search}%")->orWhere('region', $likeOperator, "%{$search}%")))
+            ->orderBy('name')->orderBy('id')->paginate(15)->withQueryString();
 
         return Inertia::render('Admin/Master/FieldCoordinator/Index', ['fieldCoordinators' => $fieldCoordinators, 'filters' => ['search' => $search]]);
     }

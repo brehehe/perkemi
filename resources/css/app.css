@@ -598,7 +598,7 @@ html:not(.dark) .gold-sep {
 }
 
 /* Viewer Mode: Read-Only UI Enforcement */
-.viewer-mode button[type="submit"],
+.viewer-mode button[type="submit"]:not([data-viewer-allowed]),
 .viewer-mode input[type="submit"],
 .viewer-mode form button:not([data-viewer-allowed]):not([type="button"].tab-button):not([data-dismiss]),
 .viewer-mode button:has(.fa-plus),

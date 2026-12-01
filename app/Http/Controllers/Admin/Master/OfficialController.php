@@ -29,7 +29,8 @@ class OfficialController extends Controller
 
         $query = Official::query()
             ->with('contingent:id,name,city')
-            ->latest();
+            ->latest()
+            ->orderByDesc('id');
 
         if ($tenantEvent instanceof Event) {
             $query->whereHas('contingent', fn ($contingentQuery) => $contingentQuery->whereBelongsTo($tenantEvent));
@@ -89,7 +90,7 @@ class OfficialController extends Controller
             $officialStatsQuery->whereHas('contingent', fn ($contingentQuery) => $contingentQuery->whereBelongsTo($tenantEvent));
         }
 
-        $stats = [
+        $stats = fn (): array => [
             'total_officials' => (clone $officialStatsQuery)->count(),
             'total_managers' => (clone $officialStatsQuery)->where('role', $likeOp, '%Manajer%')->count(),
             'total_coaches' => (clone $officialStatsQuery)->where('role', $likeOp, '%Pelatih%')->count(),
@@ -102,7 +103,7 @@ class OfficialController extends Controller
             $contingentsQuery->whereBelongsTo($tenantEvent);
         }
 
-        $contingentsList = $contingentsQuery->get();
+        $contingentsList = fn () => $contingentsQuery->get();
 
         $rolesListQuery = Official::select('role')
             ->distinct()
@@ -113,7 +114,7 @@ class OfficialController extends Controller
             $rolesListQuery->whereHas('contingent', fn ($contingentQuery) => $contingentQuery->whereBelongsTo($tenantEvent));
         }
 
-        $rolesList = $rolesListQuery->pluck('role');
+        $rolesList = fn () => $rolesListQuery->pluck('role');
 
         return Inertia::render('Admin/Master/Official/Index', [
             'officials' => $officials,

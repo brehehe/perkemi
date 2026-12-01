@@ -48,26 +48,35 @@ function TechniquePanel({ registration, category, teamNumber, assignments, techn
         });
     };
 
-    return <div className="min-w-0 border-t border-[#eee8df] p-4 lg:border-l lg:border-t-0">
+    return <div className="min-w-0 border-t border-slate-100 dark:border-slate-800 p-4 lg:border-l lg:border-t-0">
         <div className="flex items-center justify-between gap-3">
-            <div><h4 className="text-xs font-bold uppercase tracking-wide text-[#706860]">Komposisi / Teknik</h4><p className="mt-1 text-xs text-[#706860]">Urutan teknik Tim {teamNumber}</p></div>
-            {canManage && hasAthletes && <Button variant="unstyled" size="none" type="button" onClick={() => setEditing(!editing)} aria-expanded={editing}
-                className="rounded-lg bg-[#8747a5] px-3 py-2 text-xs font-semibold text-white hover:bg-[#703889] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
-                {editing ? 'Selesai' : 'Edit Teknik'}
-            </Button>}
+            <div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Komposisi / Teknik</h4><p className="mt-1 text-xs text-slate-400">Urutan teknik Tim {teamNumber}</p></div>
+            {canManage && hasAthletes && (
+                <Button
+                    pill
+                    size="xs"
+                    variant={editing ? "dark" : "secondary"}
+                    type="button"
+                    onClick={() => setEditing(!editing)}
+                    aria-expanded={editing}
+                    iconLeft={<i className={`fa-solid ${editing ? 'fa-check' : 'fa-pen-to-square'} text-[10px]`} />}
+                >
+                    {editing ? 'Selesai' : 'Edit Teknik'}
+                </Button>
+            )}
         </div>
         {assignments.length ? <ol className="mt-4 space-y-2">
-            {assignments.map((item, index) => <li key={item.id} className="flex justify-between gap-3 rounded-lg bg-[#fbf8f4] px-3 py-2 text-sm text-[#17120f]">
-                <span><strong className="mr-2 text-[#a93226]">{index + 1}.</strong>{item.technique?.name || 'Teknik tidak tersedia'}</span>
+            {assignments.map((item, index) => <li key={item.id} className="flex justify-between gap-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white">
+                <span><strong className="mr-2 text-[#c2272d]">{index + 1}.</strong>{item.technique?.name || 'Teknik tidak tersedia'}</span>
                 {canManage && editing && <Button variant="unstyled" size="none" type="button"
                     disabled={deletingId === item.id}
                     onClick={() => removeTechnique(item)}
                     aria-label={'Hapus teknik ' + (item.technique?.name || '') + ' dari Tim ' + teamNumber}
-                    className="rounded px-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50">
+                    className="rounded px-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-950/40 disabled:opacity-50">
                     {deletingId === item.id ? 'Menghapus...' : 'Hapus'}
                 </Button>}
             </li>)}
-        </ol> : <p className="mt-4 text-sm text-[#706860]">Belum ada teknik untuk tim ini.</p>}
+        </ol> : <p className="mt-4 text-sm text-slate-400">Belum ada teknik untuk tim ini.</p>}
         {canManage && editing && <form onSubmit={add} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
             <div className="min-w-0 flex-1"><Combobox label="Tambah Teknik" value={form.data.technique_id}
                 onChange={(value) => form.setData('technique_id', value)}
@@ -75,7 +84,7 @@ function TechniquePanel({ registration, category, teamNumber, assignments, techn
                 disabled={creating}
                 options={available.map((item) => ({ value: item.id, label: item.name }))}
                 placeholder={available.length ? 'Cari atau ketik teknik baru...' : 'Ketik nama teknik baru...'} error={form.errors.technique_id || createError} /></div>
-            <Button type="submit" size="sm" loading={form.processing || creating} disabled={!form.data.technique_id || creating}>Tambah</Button>
+            <Button type="submit" pill size="sm" loading={form.processing || creating} disabled={!form.data.technique_id || creating}>Tambah</Button>
         </form>}
     </div>;
 }
@@ -151,77 +160,87 @@ export function CategoryPanel({ registration, category, athletes, teamTechniques
         });
     };
 
-    return <article className="overflow-hidden rounded-2xl border border-[#e8e1d7] bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#eee8df] p-4 md:p-5">
+    return <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 p-4 md:p-5">
             <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#b63729] text-xs font-bold text-white">{embu ? 'EM' : 'RA'}</span>
-                <div className="min-w-0"><h3 className="font-semibold text-[#17120f]">{category.name}</h3><p className="mt-0.5 text-sm text-[#706860]">{embu ? 'Embu' : 'Randori'} · {rows.length} atlet terdaftar</p>
-                    {categoryRequirements(category) && <p className="mt-1 text-xs text-[#706860]">Syarat: {categoryRequirements(category)}</p>}</div>
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white ${embu ? 'bg-[#c2272d]' : 'bg-amber-600'}`}>{embu ? 'EM' : 'RA'}</span>
+                <div className="min-w-0"><h3 className="font-bold text-slate-900 dark:text-white">{category.name}</h3><p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{embu ? 'Embu' : 'Randori'} · {rows.length} atlet terdaftar</p>
+                    {categoryRequirements(category) && <p className="mt-1 text-xs text-slate-400">Syarat: {categoryRequirements(category)}</p>}</div>
             </div>
-            <span className="rounded-full bg-[#faf4e9] px-3 py-1 text-xs font-semibold text-[#79541c]">
+            <span className="rounded-full bg-amber-50 dark:bg-amber-950/40 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
                 Maks. {category.max_athletes_per_team} atlet per {embu ? 'tim' : 'kontingen'}
             </span>
         </div>
-        {notice && <p role="status" className="border-b border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 md:px-5">{notice}</p>}
-        {canManage && showAdd && available.length > 0 && hasRoom && <form onSubmit={add} className="grid gap-3 border-b border-[#eee8df] bg-[#fcfaf7] p-4 sm:grid-cols-[minmax(0,1fr)_150px_auto] sm:items-end md:p-5">
+        {notice && <p role="status" className="border-b border-emerald-100 bg-emerald-50 dark:border-emerald-900/40 dark:bg-emerald-950/20 px-4 py-3 text-xs font-medium text-emerald-900 dark:text-emerald-200 md:px-5">{notice}</p>}
+        {canManage && showAdd && available.length > 0 && hasRoom && <form onSubmit={add} className="grid gap-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:grid-cols-[minmax(0,1fr)_150px_auto] sm:items-end md:p-5">
             <Combobox label="Pilih Atlet" value={athleteId} onChange={(value) => { setAthleteId(value); setErrors({}); }}
                 options={available.map((athlete) => ({ value: athlete.id, label: athlete.name + ' · ' + (athlete.kyu_dan || 'Tingkatan belum diisi') }))}
                 error={errors.event_match_category_id || errors.athlete_id} />
             {embu ? <Combobox label="Pilih Tim" value={selectedTeam} onChange={(value) => { setTeamNumber(Number(value)); setErrors({}); }}
                 options={openTeams.map((team) => ({ value: team, label: 'Tim ' + team + ' · ' + teamCount(team) + '/' + category.max_athletes_per_team + ' atlet' }))}
                 error={errors.team_number} /> : <div />}
-            <Button type="submit" size="sm" loading={processing} disabled={!athleteId || processing}>Tambahkan</Button>
+            <Button type="submit" pill size="sm" loading={processing} disabled={!athleteId || processing}>Tambahkan</Button>
         </form>}
-        {canManage && showAdd && rows.length === 0 && (!available.length || !hasRoom) && <p className="border-b border-[#eee8df] bg-[#fcfaf7] px-4 py-3 text-sm text-[#706860] md:px-5">
+        {canManage && showAdd && rows.length === 0 && (!available.length || !hasRoom) && <p className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-4 py-3 text-xs text-slate-500 md:px-5">
             {!hasRoom ? 'Kuota nomor pertandingan untuk kontingen ini sudah penuh.'
                 : rows.length > 0 ? 'Semua atlet yang memenuhi syarat saat ini sudah terdaftar pada nomor ini.'
                     : 'Belum ada atlet yang memenuhi syarat nomor ini. Periksa data atlet atau sesuaikan syarat nomor pada event.'}
         </p>}
-        {canManage && embu && teams.length > 1 && <form onSubmit={swap} className="grid gap-3 border-b border-[#eee8df] bg-[#fcfaf7] p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end md:p-5">
+        {canManage && embu && teams.length > 1 && <form onSubmit={swap} className="grid gap-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end md:p-5">
             <Combobox label="Tukar atlet antartim" value={swapEntryId} onChange={(value) => { setSwapEntryId(value); setSwapPartnerId(''); setSwapError(''); }}
                 options={rows.map((row) => ({ value: row.entry.id, label: `${row.athlete.name} · Tim ${row.entry.team_number || 1}` }))}
                 placeholder="Pilih atlet pertama..." />
             <Combobox label="Dengan atlet" value={swapPartnerId} onChange={(value) => { setSwapPartnerId(value); setSwapError(''); }}
                 options={swapPartners.map((row) => ({ value: row.entry.id, label: `${row.athlete.name} · Tim ${row.entry.team_number || 1}` }))}
                 placeholder="Pilih atlet dari tim lain..." disabled={!swapEntryId} error={swapError} />
-            <Button type="submit" size="sm" loading={swapping} disabled={!swapPartner || swapping}>Tukar Tim</Button>
+            <Button type="submit" pill size="sm" loading={swapping} disabled={!swapPartner || swapping}>Tukar Tim</Button>
         </form>}
-        {teamError && <p role="alert" className="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{teamError}</p>}
+        {teamError && <p role="alert" className="m-4 rounded-lg bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-200">{teamError}</p>}
         {rows.length > 0 && teams.map((number) => {
             const teamRows = rows.filter((row) => Number(row.entry.team_number || 1) === number);
             const assignments = teamTechniques.filter((item) => item.event_match_category_id === category.id && Number(item.team_number) === number);
-            return <div key={number} className="border-b border-[#eee8df] last:border-b-0">
-                {embu && <div className="flex items-center justify-between bg-[#fcfaf7] px-4 py-2.5 md:px-5">
-                    <h4 className="text-sm font-bold text-[#17120f]">Tim {number}</h4>
-                    <span className="text-xs text-[#706860]">{teamRows.length}/{category.max_athletes_per_team} atlet</span>
+            return <div key={number} className="border-b border-slate-100 dark:border-slate-800 last:border-b-0">
+                {embu && <div className="flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40 px-4 py-2.5 md:px-5">
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">Tim {number}</h4>
+                    <span className="text-xs text-slate-500">{teamRows.length}/{category.max_athletes_per_team} atlet</span>
                 </div>}
                 <div className={embu ? 'grid lg:grid-cols-[minmax(0,1.4fr)_minmax(260px,1fr)]' : ''}>
                     <TableContainer className="min-w-0" ariaLabel="Tabel data">
-                        {teamRows.length ? <table className="responsive-data-table whitespace-nowrap w-full min-w-[520px] text-left text-sm">
-                            <thead className="bg-[#fbf9f6] text-xs font-semibold uppercase tracking-wide text-[#706860]">
+                        {teamRows.length ? <table className="responsive-data-table whitespace-nowrap w-full min-w-[520px] text-left text-xs">
+                            <thead className="bg-slate-50/70 dark:bg-slate-800/40 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                                 <tr><th className="w-12 px-4 py-3">#</th><th className="px-4 py-3">Nama Atlet</th><th className="px-4 py-3">Tingkat</th>{!embu && <th className="px-4 py-3">Berat</th>}{canManage && <th className="px-4 py-3 text-right">Aksi</th>}</tr>
                             </thead>
-                            <tbody className="divide-y divide-[#eee8df]">{teamRows.map((row, index) => <tr key={row.entry.id}>
-                                <td className="px-4 py-3 text-[#706860]">{index + 1}</td>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{teamRows.map((row, index) => <tr key={row.entry.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                                <td className="px-4 py-3 text-slate-400 font-mono">{index + 1}</td>
                                 <td className="px-4 py-3">{onEditAthlete
-                                    ? <Button variant="unstyled" size="none" type="button" onClick={() => onEditAthlete(row.athlete)} className="font-semibold text-[#17120f] hover:text-[#a93226] hover:underline">{row.athlete.name}</Button>
-                                    : <Link href={'/admin/master/athlete/' + row.athlete.id + '/detail'} className="font-semibold text-[#17120f] hover:text-[#a93226] hover:underline">{row.athlete.name}</Link>}
-                                    <span className="block text-xs text-[#8c827a]">{row.athlete.nik || row.athlete.kenshi_number || 'NIK belum diisi'}</span>
-                                    {row.entry.age_group_promotion && <span className="mt-1 block text-xs font-semibold text-[#9f5820]">Gabung Kelompok Usia Lain · Asal {ageCategories.find((group) => group.id === row.athlete.event_age_category_id)?.name || 'kelompok asal'} → {category.age_category?.name || 'kelompok nomor'}</span>}
+                                    ? <Button variant="unstyled" size="none" type="button" onClick={() => onEditAthlete(row.athlete)} className="font-bold text-slate-900 dark:text-white hover:text-[#c2272d] hover:underline">{row.athlete.name}</Button>
+                                    : <Link href={'/admin/master/athlete/' + row.athlete.id + '/detail'} className="font-bold text-slate-900 dark:text-white hover:text-[#c2272d] hover:underline">{row.athlete.name}</Link>}
+                                    <span className="block text-[11px] text-slate-400">{row.athlete.nik || row.athlete.kenshi_number || 'NIK belum diisi'}</span>
+                                    {row.entry.age_group_promotion && <span className="mt-1 block text-[11px] font-semibold text-amber-600 dark:text-amber-400">Gabung Kelompok Usia Lain · Asal {ageCategories.find((group) => group.id === row.athlete.event_age_category_id)?.name || 'kelompok asal'} → {category.age_category?.name || 'kelompok nomor'}</span>}
                                 </td>
-                                <td className="px-4 py-3 text-[#4f4438]">{row.athlete.kyu_dan || '—'}</td>
-                                {!embu && <td className="px-4 py-3 text-[#4f4438]">{row.athlete.weight ? `${row.athlete.weight} kg` : '—'}</td>}
+                                <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{row.athlete.kyu_dan || '—'}</td>
+                                {!embu && <td className="px-4 py-3 text-slate-700 dark:text-slate-300 font-mono">{row.athlete.weight ? `${row.athlete.weight} kg` : '—'}</td>}
                                 {canManage && <td className="px-4 py-3 text-right"><div className="flex items-center justify-end gap-2">
                                     {embu && <Combobox value={row.entry.team_number || 1} onChange={(value) => move(row, Number(value))}
                                         ariaLabel={'Tim untuk ' + row.athlete.name} size="sm" clearable={false} containerClassName="w-28"
                                         options={teamOptions.filter((team) => team === number || teamCount(team) < category.max_athletes_per_team)
                                             .map((team) => ({ value: team, label: `Tim ${team}` }))} />}
-                                    {showAdd && <Button variant="unstyled" size="none" type="button" onClick={() => remove(row)} aria-label={'Hapus ' + row.athlete.name + ' dari ' + category.name}
-                                        className="rounded-lg px-2 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">Hapus</Button>
-                                    }
+                                    {showAdd && (
+                                        <Button
+                                            pill
+                                            variant="ghost"
+                                            size="xs"
+                                            type="button"
+                                            onClick={() => remove(row)}
+                                            aria-label={'Hapus ' + row.athlete.name + ' dari ' + category.name}
+                                            className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                                        >
+                                            Hapus
+                                        </Button>
+                                    )}
                                 </div></td>}
                             </tr>)}</tbody>
-                        </table> : <p className="p-5 text-sm text-[#706860]">Belum ada atlet pada {embu ? 'tim ini' : 'nomor pertandingan ini'}.</p>}
+                        </table> : <p className="p-5 text-xs text-slate-400">Belum ada atlet pada {embu ? 'tim ini' : 'nomor pertandingan ini'}.</p>}
                     </TableContainer>
                     {embu && <TechniquePanel registration={registration} category={category} teamNumber={number}
                         assignments={assignments} techniques={techniques} canManage={canManage} hasAthletes={teamRows.length > 0} />}

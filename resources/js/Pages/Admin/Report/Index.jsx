@@ -1,10 +1,12 @@
 import TableContainer from '@/Components/UI/DataDisplay/TableContainer';
 import AlertConfirm from '@/Components/UI/Feedback/AlertConfirm';
-import { Button, Pagination } from '@/Components/UI';
+import Button from '@/Components/UI/Elements/Button';
+import Pagination from '@/Components/UI/Navigation/Pagination';
+import Skeleton from '@/Components/UI/Feedback/Skeleton';
 import ActionMenuDropdown from '@/Components/UI/Elements/ActionMenuDropdown';
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, router, usePage } from '@inertiajs/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const formatValue = (value) => {
     if (value === null || value === undefined || value === '' || value === '-') return '-';
@@ -105,7 +107,7 @@ const renderCell = (row, column) => {
     return String(value);
 };
 
-export default function ReportIndex({ activeEvent, events = [], reportOptions = [], dataset, canSubmitRefereeScores = false }) {
+export default function ReportIndex({ activeEvent, events = [], dataset, filters, rankingMethod, canSubmitRefereeScores = false }) {
     const { tenant } = usePage().props;
     const isEventMode = Boolean(tenant?.event);
     const [submittingScoreId, setSubmittingScoreId] = useState(null);
@@ -113,33 +115,37 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
     const [submissionError, setSubmissionError] = useState('');
     const [submissionFeedback, setSubmissionFeedback] = useState('');
 
-    // Pagination & Search States (defaults to 10 per user requirements)
-    const [searchTerm, setSearchTerm] = useState('');
-    const [perPage, setPerPage] = useState(10);
-    const [currentPage, setCurrentPage] = useState(1);
+    const [searchTerm, setSearchTerm] = useState(filters.search);
+    const [loading, setLoading] = useState(false);
 
-    // Reset pagination and search on report switch
     useEffect(() => {
-        setCurrentPage(1);
-        setSearchTerm('');
-    }, [dataset.key]);
+        setSearchTerm(filters.search);
+    }, [filters.search, dataset.key, activeEvent.id]);
 
-    const visitReport = (report, eventId = activeEvent?.id) => {
+    const visitReport = (report, eventId = activeEvent.id, params = {}) => {
         if (eventId && eventId !== activeEvent?.id) {
             router.visit(`/admin/event/${eventId}/enter?target=${encodeURIComponent(`/admin/laporan?report=${report}&event_id=${eventId}`)}`);
             return;
         }
 
-        router.get('/admin/laporan', { event_id: eventId, report }, {
+        router.get('/admin/laporan', { event_id: eventId, report, ranking_method: rankingMethod, per_page: filters.per_page, ...params }, {
             preserveScroll: true,
             preserveState: true,
             replace: true,
+            only: ['dataset', 'filters', 'rankingMethod', 'canSubmitRefereeScores'],
+            onStart: () => setLoading(true),
+            onFinish: () => setLoading(false),
         });
     };
 
-    const exportExcelUrl = `/admin/laporan/export?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}`;
-    const exportPdfUrl = `/admin/laporan/pdf?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}`;
-    const previewPdfUrl = `/admin/laporan/pdf?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}&stream=1`;
+    const clearSearch = () => {
+        setSearchTerm('');
+        if (filters.search) visitReport(dataset.key);
+    };
+
+    const exportExcelUrl = `/admin/laporan/export?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}&ranking_method=${encodeURIComponent(rankingMethod)}`;
+    const exportPdfUrl = `/admin/laporan/pdf?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}&ranking_method=${encodeURIComponent(rankingMethod)}`;
+    const previewPdfUrl = `/admin/laporan/pdf?event_id=${encodeURIComponent(activeEvent.id)}&report=${encodeURIComponent(dataset.key)}&ranking_method=${encodeURIComponent(rankingMethod)}&stream=1`;
     const beritaAcaraUrl = `/admin/laporan/berita-acara?event_id=${encodeURIComponent(activeEvent.id)}`;
 
     const printAndExportItems = [
@@ -162,53 +168,19 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
             divider: true,
         },
         {
-            label: 'Cetak Tampilan Layar (Web)',
-            description: 'Cetak tabel saat ini langsung ke printer (A4 Landscape)',
+            label: 'Buka Tampilan Cetak',
+            description: 'Buka hasil pencarian dalam format A4 landscape',
             icon: <i className="fa-solid fa-print text-stone-600" />,
-            onClick: () => window.print(),
+            href: `${exportPdfUrl}&preview=1&search=${encodeURIComponent(filters.search)}`,
+            target: '_blank',
         },
     ];
 
-    const hasDetailPrint = dataset.rows.some((row) => Boolean(row.print_url));
+    const hasDetailPrint = dataset.has_detail_print;
     const hasRefereeScoreAction = dataset.key === 'referee-scores' && canSubmitRefereeScores;
-    const eligibleDraftCount = hasRefereeScoreAction
-        ? dataset.rows.filter((row) => row.can_submit).length
-        : 0;
-
-    // Filter rows based on search term
-    const filteredRows = useMemo(() => {
-        const rows = dataset.rows || [];
-        if (!searchTerm.trim()) return rows;
-
-        const query = searchTerm.toLowerCase();
-        return rows.filter((row) => {
-            return Object.values(row).some((val) => {
-                if (val === null || val === undefined) return false;
-                if (typeof val === 'object') {
-                    if (val.athlete_label && String(val.athlete_label).toLowerCase().includes(query)) return true;
-                    if (val.contingent && String(val.contingent).toLowerCase().includes(query)) return true;
-                    return JSON.stringify(val).toLowerCase().includes(query);
-                }
-                return String(val).toLowerCase().includes(query);
-            });
-        });
-    }, [dataset.rows, searchTerm]);
-
-    // Pagination calculations
-    const totalFiltered = filteredRows.length;
-    const isAll = perPage === 'all';
-    const effectivePerPage = isAll ? Math.max(1, totalFiltered) : Number(perPage);
-    const totalPages = Math.max(1, Math.ceil(totalFiltered / effectivePerPage));
-    const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
-
-    const paginatedRows = useMemo(() => {
-        if (isAll) return filteredRows;
-        const startIndex = (safeCurrentPage - 1) * effectivePerPage;
-        return filteredRows.slice(startIndex, startIndex + effectivePerPage);
-    }, [filteredRows, safeCurrentPage, effectivePerPage, isAll]);
-
-    const startIndex = isAll ? 1 : Math.min((safeCurrentPage - 1) * effectivePerPage + 1, totalFiltered);
-    const endIndex = isAll ? totalFiltered : Math.min(safeCurrentPage * effectivePerPage, totalFiltered);
+    const eligibleDraftCount = hasRefereeScoreAction ? dataset.eligible_drafts : 0;
+    const { current_page: safeCurrentPage, last_page: totalPages, total: totalFiltered, from: startIndex, to: endIndex, unfiltered_total: unfilteredTotal } = dataset.pagination;
+    const paginatedRows = dataset.rows;
 
     const submitRefereeScore = () => {
         if (!scoreToSubmit || submittingScoreId) return;
@@ -405,12 +377,6 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                     <div className={`font-extrabold text-slate-900 dark:text-white tracking-tight tabular-nums ${isLongText ? 'text-lg leading-snug' : 'text-2xl'}`}>
                                         {formatted}
                                     </div>
-                                    <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium text-[11px] border border-slate-200 dark:border-slate-700">
-                                            <i className="fa-solid fa-chart-simple text-[9px] text-[#c0392b]" />
-                                            Data terverifikasi
-                                        </span>
-                                    </div>
                                 </div>
                             </div>
                         );
@@ -428,48 +394,58 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
 
                     {/* Table Filtering & Pagination Control Toolbar */}
                     <div className="report-no-print flex flex-col gap-3 border-b border-[#ede9e1] dark:border-slate-800 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between bg-white dark:bg-slate-900">
-                        <div className="relative w-full sm:max-w-sm">
+                        <form className="flex w-full items-center gap-2 sm:max-w-sm" onSubmit={(event) => {
+                            event.preventDefault();
+                            visitReport(dataset.key, activeEvent.id, { search: searchTerm });
+                        }}>
+                        <div className="relative min-w-0 flex-1">
                             <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400" />
                             <input
                                 type="text"
                                 value={searchTerm}
-                                onChange={(e) => {
-                                    setSearchTerm(e.target.value);
-                                    setCurrentPage(1);
-                                }}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                aria-label="Cari dalam laporan"
+                                maxLength={100}
                                 placeholder="Cari data atlet, nomor, kontingen, wasit..."
                                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pl-9 pr-8 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-[#c0392b] focus:outline-none focus:ring-2 focus:ring-[#c0392b]/20 transition-colors"
                             />
                             {searchTerm && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setSearchTerm('');
-                                        setCurrentPage(1);
-                                    }}
+                                    onClick={clearSearch}
+                                    aria-label="Hapus pencarian"
                                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                                 >
                                     <i className="fa-solid fa-circle-xmark" />
                                 </button>
                             )}
                         </div>
+                        <Button type="submit" variant="outline" size="sm" disabled={loading}>Cari</Button>
+                        </form>
 
                         <div className="flex flex-wrap items-center gap-3">
+                            {dataset.key === 'medal-standings' && (
+                                <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                    Urutan
+                                    <select value={rankingMethod} onChange={(event) => visitReport(dataset.key, activeEvent.id, { ranking_method: event.target.value, search: filters.search })}
+                                        className="min-h-10 rounded-lg border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-800">
+                                        <option value="medals">Medali</option>
+                                        <option value="points">Poin</option>
+                                    </select>
+                                </label>
+                            )}
                             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                                 <span className="font-semibold">Tampilkan:</span>
                                 <select
-                                    value={perPage}
-                                    onChange={(e) => {
-                                        setPerPage(e.target.value === 'all' ? 'all' : Number(e.target.value));
-                                        setCurrentPage(1);
-                                    }}
+                                    aria-label="Baris per halaman"
+                                    value={filters.per_page}
+                                    onChange={(e) => visitReport(dataset.key, activeEvent.id, { search: filters.search, per_page: Number(e.target.value) })}
                                     className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white focus:border-[#c0392b] focus:outline-none cursor-pointer shadow-2xs"
                                 >
                                     <option value={10}>10 baris</option>
                                     <option value={25}>25 baris</option>
                                     <option value={50}>50 baris</option>
                                     <option value={100}>100 baris</option>
-                                    <option value="all">Semua baris</option>
                                 </select>
                             </div>
 
@@ -477,16 +453,20 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                 {totalFiltered > 0
                                     ? `Menampilkan ${startIndex}–${endIndex} dari ${totalFiltered} data`
                                     : '0 data'}
-                                {dataset.rows.length > totalFiltered && (
+                                {unfilteredTotal > totalFiltered && (
                                     <span className="ml-1 text-[11px] font-normal text-amber-700 dark:text-amber-400">
-                                        (filter dari total {dataset.rows.length})
+                                        (filter dari total {unfilteredTotal})
                                     </span>
                                 )}
                             </span>
                         </div>
                     </div>
 
-                    {filteredRows.length > 0 ? (
+                    {loading ? (
+                        <div role="status" aria-label="Memuat laporan" aria-busy="true" className="space-y-3 p-5">
+                            {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-10 motion-reduce:animate-none" />)}
+                        </div>
+                    ) : paginatedRows.length > 0 ? (
                         <>
                             <TableContainer className="custom-scrollbar" ariaLabel={`Tabel ${dataset.title}`}>
                                 <table className="w-full min-w-max border-collapse text-left text-xs">
@@ -507,9 +487,9 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                     </thead>
 
                                     {/* 1. SCREEN TBODY (Paginated for lightweight DOM) */}
-                                    <tbody className="divide-y divide-[#ede9e1] dark:divide-slate-800 print:hidden">
+                                    <tbody className="divide-y divide-[#ede9e1] dark:divide-slate-800">
                                         {paginatedRows.map((row, index) => {
-                                            const rowNumber = isAll ? index + 1 : (safeCurrentPage - 1) * effectivePerPage + index + 1;
+                                            const rowNumber = startIndex + index;
                                             return (
                                                 <tr key={`${dataset.key}-${row.score_id || row.id || index}`} className="align-top hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                                                     <td className="px-4 py-3.5 text-center font-bold text-slate-500 dark:text-slate-400 tabular-nums">{rowNumber}</td>
@@ -574,30 +554,11 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                         })}
                                     </tbody>
 
-                                    {/* 2. PRINT TBODY (Full filtered rows for complete printer output) */}
-                                    <tbody className="divide-y divide-[#ede9e1] dark:divide-slate-800 hidden print:table-row-group">
-                                        {filteredRows.map((row, index) => (
-                                            <tr key={`print-${dataset.key}-${row.score_id || row.id || index}`} className="align-top odd:bg-white even:bg-slate-50/50">
-                                                <td className="px-4 py-3 text-center font-bold text-slate-700">{index + 1}</td>
-                                                {dataset.columns.map((column) => (
-                                                    <td
-                                                        key={column.key}
-                                                        className={`px-4 py-3 leading-5 text-slate-700 ${['champion_1', 'champion_2', 'champion_3_a', 'champion_3_b'].includes(column.key)
-                                                            ? 'min-w-[170px]'
-                                                            : 'max-w-sm'
-                                                            }`}
-                                                    >
-                                                        {renderCell(row, column)}
-                                                    </td>
-                                                ))}
-                                            </tr>
-                                        ))}
-                                    </tbody>
                                 </table>
                             </TableContainer>
 
                             {/* Standard Responsive Pagination */}
-                            {!isAll && totalFiltered > 0 && (
+                            {totalPages > 1 && (
                                 <div className="report-no-print border-t border-[#ede9e1] dark:border-slate-800">
                                     <Pagination
                                         currentPage={safeCurrentPage}
@@ -605,7 +566,7 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                         total={totalFiltered}
                                         from={startIndex}
                                         to={endIndex}
-                                        onPageChange={(page) => setCurrentPage(page)}
+                                        onPageChange={(page) => visitReport(dataset.key, activeEvent.id, { search: filters.search, page })}
                                         label="data"
                                         variant="footer"
                                     />
@@ -618,17 +579,17 @@ export default function ReportIndex({ activeEvent, events = [], reportOptions = 
                                 <i className={`fa-solid ${dataset.icon}`} aria-hidden="true" />
                             </div>
                             <h3 className="font-sans text-base font-bold text-slate-900 dark:text-white">
-                                {searchTerm ? 'Data Tidak Ditemukan' : 'Belum Ada Data untuk Laporan Ini'}
+                                {filters.search ? 'Data Tidak Ditemukan' : 'Belum Ada Data untuk Laporan Ini'}
                             </h3>
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-                                {searchTerm
-                                    ? `Tidak ada hasil yang sesuai dengan kata kunci "${searchTerm}". Silakan periksa kembali kata kunci pencarian.`
+                                {filters.search
+                                    ? `Tidak ada hasil yang sesuai dengan kata kunci "${filters.search}". Silakan periksa kembali kata kunci pencarian.`
                                     : 'Data laporan akan muncul secara otomatis setelah pertandingan dan penilaian tersimpan di sistem.'}
                             </p>
-                            {searchTerm && (
+                            {filters.search && (
                                 <button
                                     type="button"
-                                    onClick={() => setSearchTerm('')}
+                                    onClick={clearSearch}
                                     className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer shadow-2xs"
                                 >
                                     <i className="fa-solid fa-circle-xmark text-slate-400" />

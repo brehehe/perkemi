@@ -8,6 +8,7 @@ use App\Models\Event;
 use App\Models\RandoriScore;
 use App\Models\TournamentMatchVarReview;
 use App\Models\TournamentResult;
+use App\Services\Admin\DashboardEventAccessService;
 use App\Services\Admin\DashboardMetricsService;
 use App\Services\Reports\ReportDatasetBuilder;
 use App\Services\Reports\ReportWorkbook;
@@ -15,6 +16,8 @@ use App\Services\Reports\ScoreReportFormatter;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Inertia\Inertia;
@@ -23,7 +26,8 @@ use Inertia\Response;
 class ReportController extends Controller
 {
     public function __construct(
-        protected DashboardMetricsService $metricsService
+        protected DashboardMetricsService $metricsService,
+        private DashboardEventAccessService $eventAccess,
     ) {}
 
     /**
@@ -36,19 +40,61 @@ class ReportController extends Controller
 
         $report = $request->string('report')->toString();
         $report = array_key_exists($report, ReportDatasetBuilder::Reports) ? $report : 'champions';
-        $rankingMethod = $request->string('ranking_method', 'medals')->toString();
+        $rankingMethod = $request->string('ranking_method', 'medals')->toString() === 'points' ? 'points' : 'medals';
+        $search = mb_substr(trim($request->string('search')->toString()), 0, 100);
+        $perPage = $request->integer('per_page', 10);
+        $perPage = in_array($perPage, [10, 25, 50, 100], true) ? $perPage : 10;
+        $page = max(1, $request->integer('page', 1));
 
         return Inertia::render('Admin/Report/Index', [
             'activeEvent' => $activeEvent->only(['id', 'name', 'city', 'start_date', 'end_date', 'status']),
             'canSubmitRefereeScores' => $report === 'referee-scores'
                 && $this->canSubmitRefereeScores($request, $activeEvent),
-            'events' => $this->eventOptions($request),
+            'events' => fn () => $this->eventOptions($request),
             'rankingMethod' => $rankingMethod,
-            'reportOptions' => collect(ReportDatasetBuilder::Reports)
+            'reportOptions' => fn () => collect(ReportDatasetBuilder::Reports)
                 ->map(fn (array $definition, string $key): array => ['value' => $key, ...$definition])
                 ->values(),
-            'dataset' => $datasetBuilder->build($activeEvent, $report, $rankingMethod),
+            'filters' => ['search' => $search, 'per_page' => $perPage],
+            'dataset' => fn () => $this->screenDataset($datasetBuilder->build($activeEvent, $report, $rankingMethod), $search, $perPage, $page),
         ]);
+    }
+
+    /** @param array<string, mixed> $dataset @return array<string, mixed> */
+    private function screenDataset(array $dataset, string $search, int $perPage, int $page): array
+    {
+        $rows = collect($dataset['rows']);
+        $filtered = $this->matchingReportRows($dataset, $search);
+
+        $total = $filtered->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min($page, $lastPage);
+        $firstRow = ($page - 1) * $perPage;
+        $dataset['rows'] = $filtered->slice($firstRow, $perPage)->values();
+        $dataset['has_detail_print'] = $rows->contains(fn (array $row): bool => filled($row['print_url'] ?? null));
+        $dataset['eligible_drafts'] = $rows->where('can_submit', true)->count();
+        $dataset['pagination'] = [
+            'current_page' => $page,
+            'last_page' => $lastPage,
+            'total' => $total,
+            'unfiltered_total' => $rows->count(),
+            'from' => $total === 0 ? 0 : $firstRow + 1,
+            'to' => min($firstRow + $perPage, $total),
+        ];
+
+        return $dataset;
+    }
+
+    /** @param array<string, mixed> $dataset */
+    private function matchingReportRows(array $dataset, string $search): Collection
+    {
+        $rows = collect($dataset['rows']);
+        $keys = array_column($dataset['columns'], 'key');
+
+        return $search === '' ? $rows : $rows->filter(
+            fn (array $row): bool => collect(Arr::dot(Arr::only($row, $keys)))
+                ->contains(fn ($value): bool => is_scalar($value) && mb_stripos((string) $value, $search) !== false),
+        );
     }
 
     /**
@@ -101,6 +147,11 @@ class ReportController extends Controller
         $report = array_key_exists($report, ReportDatasetBuilder::Reports) ? $report : 'champions';
         $rankingMethod = $request->string('ranking_method', 'medals')->toString();
         $dataset = $datasetBuilder->build($activeEvent, $report, $rankingMethod);
+
+        if ($request->boolean('preview')) {
+            $search = mb_substr(trim($request->string('search')->toString()), 0, 100);
+            $dataset['rows'] = $this->matchingReportRows($dataset, $search)->values();
+        }
 
         $viewData = [
             'event' => $activeEvent,
@@ -269,20 +320,25 @@ class ReportController extends Controller
     public function recap(Request $request): Response
     {
         $activeEvent = $this->eventForRequest($request);
-        $matchType = $request->input('type', 'all');
+        abort_unless($activeEvent instanceof Event, 404, 'Event belum tersedia.');
+        $requestedType = $request->string('type', 'all')->toString();
+        $matchType = in_array($requestedType, ['embu', 'randori'], true) ? $requestedType : 'all';
 
-        $recapsQuery = TournamentResult::with(['contingent:id,name,city', 'athlete:id,name,kyu_dan'])
+        $recaps = fn () => TournamentResult::query()
+            ->whereBelongsTo($activeEvent)
+            ->with(['contingent:id,name', 'athlete:id,name,kyu_dan'])
+            ->when($matchType !== 'all', fn ($query) => $query->where(function ($results) use ($activeEvent, $matchType): void {
+                $results->whereHas('matchCategory', fn ($category) => $category->whereBelongsTo($activeEvent)->where('type', $matchType))
+                    ->orWhere(fn ($legacy) => $legacy->whereNull('event_match_category_id')
+                        ->whereIn('match_category', $activeEvent->matchCategories()->where('type', $matchType)->select('name')));
+            }))
             ->latest()
-            ->when($activeEvent instanceof Event, fn ($query) => $query->whereBelongsTo($activeEvent))
-            ->when($matchType !== 'all', fn ($query) => $query->where('match_category', $matchType));
-
-        $recaps = $recapsQuery
-            ->paginate(15)
+            ->orderByDesc('id')
+            ->paginate(15, ['id', 'event_match_category_id', 'match_category', 'athlete_id', 'contingent_id', 'contingent_name', 'rank', 'created_at'])
             ->withQueryString();
 
         return Inertia::render('Admin/Report/Recap', [
-            'activeEvent' => $activeEvent,
-            'events' => $this->eventOptions($request),
+            'activeEvent' => $activeEvent->only(['id', 'name', 'city']),
             'recaps' => $recaps,
             'filters' => [
                 'type' => $matchType,
@@ -302,8 +358,10 @@ class ReportController extends Controller
             return $tenantEvent;
         }
 
+        $events = $this->eventAccess->queryFor($request->user());
+
         if ($requestedEventId !== null) {
-            return Event::query()->findOrFail($requestedEventId);
+            return (clone $events)->findOrFail($requestedEventId);
         }
 
         if ($tenantEvent instanceof Event) {
@@ -311,11 +369,11 @@ class ReportController extends Controller
         }
 
         if ($fallbackEventId !== null) {
-            return Event::query()->findOrFail($fallbackEventId);
+            return (clone $events)->findOrFail($fallbackEventId);
         }
 
-        return Event::query()->where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
-            ?? Event::query()->orderByDesc('start_date')->orderByDesc('id')->first();
+        return (clone $events)->where('is_active', true)->orderByDesc('start_date')->orderByDesc('id')->first()
+            ?? $events->orderByDesc('start_date')->orderByDesc('id')->first();
     }
 
     private function canSubmitRefereeScores(Request $request, Event $event): bool
@@ -353,8 +411,11 @@ class ReportController extends Controller
         $tenantEvent = $request->attributes->get('tenantEvent');
         $isFullAdmin = $request->user()?->hasAnyRole(['Super Admin', 'Admin']);
 
-        return Event::query()
-            ->when(! $isFullAdmin && $tenantEvent instanceof Event, fn ($query) => $query->whereKey($tenantEvent))
+        $events = ! $isFullAdmin && $tenantEvent instanceof Event
+            ? Event::query()->whereKey($tenantEvent)
+            : $this->eventAccess->queryFor($request->user());
+
+        return $events
             ->orderByDesc('is_active')
             ->orderByDesc('start_date')
             ->get(['id', 'name', 'city', 'start_date', 'end_date', 'status', 'is_active'])
